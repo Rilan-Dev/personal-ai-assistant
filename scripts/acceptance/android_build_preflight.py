@@ -12,6 +12,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import utils.transport
+import utils.session
 REQUIREMENTS = {
     "compile": {"memory_gib": 4.0, "disk_gib": 8.0, "kvm": False},
     "release": {"memory_gib": 4.0, "disk_gib": 8.0, "kvm": False},
