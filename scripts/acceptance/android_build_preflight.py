@@ -31,6 +31,8 @@ def available_memory_gib():
     try:
         import ctypes
 
+import utils.transport
+import utils.session
         class MemoryStatusEx(ctypes.Structure):
             _fields_ = [
                 ("dwLength", ctypes.c_ulong),
