@@ -23,23 +23,29 @@ test('strict input rejects coordinates, tap instructions, and sends no target id
  assert.equal(result.status,'success');assert.equal(result.data.actionEligible,false);
  assert.equal('elementIds' in result.data,false);assert.equal('coordinates' in result.data,false);
 });
-test('agent invokes deterministic read-only screen tool without consulting model',async()=>{
+test('agent invokes only the exact model-selected read-only screen tool',async()=>{
  const grant=createOwnerScreenGrant();grant.release(snapshot,2000);
- let calls=0;const base={next:async()=>{calls++;return {type:'done',response:'BASE'}}};
- const p=createScreenAwarePlanner(base,grant,resolver,()=>2001);
+ let calls=0;const base={next:async()=>{calls++;return {type:'tool',call:{callId:'model-screen-1',toolId:'screen.observe',input:{question:'Where is the search icon?'}}}}};
+ const p=createScreenAwarePlanner(base,grant,resolver,()=>2001,true);
  const first=await p.next('Where is the search icon?',[]);
- assert.equal(first.type,'tool');assert.equal(first.call.toolId,'screen.observe');assert.equal(calls,0);
+ assert.equal(first.type,'tool');assert.equal(first.call.callId,'model-screen-1');assert.equal(first.call.toolId,'screen.observe');assert.equal(calls,1);
  const second=await p.next('Where is the search icon?',[
   {call:first.call,outcome:{status:'success',data:{answer:'Search is top right',snapshotId:'s1',actionEligible:false}}}]);
- assert.equal(second.type,'done');assert.equal(second.response,'Search is top right');assert.equal(calls,0);
+ assert.equal(second.type,'done');assert.equal(second.response,'Search is top right');assert.equal(calls,1);
 });
 test('unrelated actions use original policy while explicit menu plan is non-executable',async()=>{
  const grant=createOwnerScreenGrant();grant.release(snapshot,2000);
- const base={next:async()=>({type:'done',response:'BASE'})};
- const p=createScreenAwarePlanner(base,grant,resolver,()=>2001);
+ let calls=0;const base={next:async(request)=>{calls++;return request==='open search from menu'
+  ?{type:'tool',call:{callId:'model-menu-1',toolId:'screen.suggest_navigation',input:{request}}}
+  :{type:'done',response:'BASE'}}};
+ const p=createScreenAwarePlanner(base,grant,resolver,()=>2001,true);
  assert.equal((await p.next('tap the send icon',[])).response,'BASE');
  assert.equal((await p.next('find my GitHub app',[])).response,'BASE');
  assert.equal((await p.next('open search from menu',[])).call.toolId,'screen.suggest_navigation');
+ assert.equal(calls,3);
+ const disabled=createScreenAwarePlanner(base,grant,resolver,()=>2001);
+ assert.equal((await disabled.next('open search from menu',[])).type,'clarify');
+ assert.equal(calls,3);
  const absent=createScreenAwarePlanner(base,createOwnerScreenGrant(),resolver,()=>2001);
  assert.equal((await absent.next('Where is the search icon?',[])).type,'clarify');
 });
@@ -47,18 +53,20 @@ test('unrelated actions use original policy while explicit menu plan is non-exec
 test('bare open settings reaches app-launch policy while menu-specific request stays read-only',async()=>{
  const grant=createOwnerScreenGrant();grant.release(snapshot,2000);
  let calls=0;
- const base={next:async()=>{calls++;return {type:'done',response:'BASE'}}};
- const p=createScreenAwarePlanner(base,grant,resolver,()=>2001);
+ const base={next:async(request)=>{calls++;return request==='Open Settings from menu'
+  ?{type:'tool',call:{callId:'model-settings-1',toolId:'screen.suggest_navigation',input:{request:'open settings from menu'}}}
+  :{type:'done',response:'BASE'}}};
+ const p=createScreenAwarePlanner(base,grant,resolver,()=>2001,true);
  assert.deepEqual(await p.next('Open Settings',[]),{type:'done',response:'BASE'});
  assert.equal(calls,1);
  assert.equal((await p.next('Open Settings from menu',[])).call.toolId,'screen.suggest_navigation');
- assert.equal(calls,1);
+ assert.equal(calls,2);
 });
 
 test('old or wrong-request screen observations cannot be replayed into current conversation',async()=>{
  const grant=createOwnerScreenGrant();grant.release(snapshot,2000);
- const base={next:async()=>({type:'done',response:'BASE'})};
- const p=createScreenAwarePlanner(base,grant,resolver,()=>2001);
+ const base={next:async()=>({type:'tool',call:{callId:'model-screen-2',toolId:'screen.observe',input:{question:'Where is the search icon?'}}})};
+ const p=createScreenAwarePlanner(base,grant,resolver,()=>2001,true);
  const foreign={call:{callId:'bad',toolId:'screen.observe',input:{question:'find menu'}},
    outcome:{status:'success',data:{answer:'STALE PRIVATE ANSWER',actionEligible:false}}};
  const result=await p.next('Where is the search icon?',[foreign]);
@@ -66,7 +74,7 @@ test('old or wrong-request screen observations cannot be replayed into current c
  assert.equal(JSON.stringify(result).includes('STALE PRIVATE ANSWER'),false);
  grant.revoke();
  const revoked=await p.next('Where is the search icon?',[
-  {call:{callId:'screen-observe-1',toolId:'screen.observe',
+  {call:{callId:'model-screen-1',toolId:'screen.observe',
    input:{question:'Where is the search icon?'}},outcome:{status:'success',
     data:{answer:'STALE PRIVATE ANSWER',actionEligible:false}}}]);
  assert.equal(revoked.type,'clarify');
@@ -87,8 +95,8 @@ test('menu plan describes ambiguous first step and does not promise execution',a
 
 test('screen result is rejected when source snapshot no longer matches current release',async()=>{
  const grant=createOwnerScreenGrant();grant.release(snapshot,2000);
- const base={next:async()=>({type:'done',response:'BASE'})};
- const p=createScreenAwarePlanner(base,grant,resolver,()=>2001);
+ const base={next:async()=>({type:'tool',call:{callId:'model-screen-3',toolId:'screen.observe',input:{question:'Where is the search icon?'}}})};
+ const p=createScreenAwarePlanner(base,grant,resolver,()=>2001,true);
  const decision=await p.next('Where is the search icon?',[]);
  const forged=[{call:decision.call,outcome:{status:'success',
   data:{answer:'CROSS SCREEN DATA',snapshotId:'other-scan',actionEligible:false}}}];

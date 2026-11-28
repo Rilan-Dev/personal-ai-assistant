@@ -111,7 +111,7 @@ class ScreenAssistService : AccessibilityService() {
             val root = try { externalWindowRoot() } catch (_: Exception) { null }
             if (root == null) {
                 if (BuildConfig.DEBUG)
-                    android.util.Log.d("NexaScreenAssist", "read retry has no external root; package=$expectedPackage attempt=$attempt")
+                    android.util.Log.d("NexaScreenAssist", "read retry waiting for permitted window")
                 if (attempt < MAX_SCREEN_READ_RETRIES)
                     scheduleScreenReadRetry(expectedPackage, attempt + 1)
                 return@Runnable
@@ -120,7 +120,7 @@ class ScreenAssistService : AccessibilityService() {
                 val rootPackage = root.packageName?.toString().orEmpty()
                 if (rootPackage != expectedPackage) {
                     if (BuildConfig.DEBUG)
-                        android.util.Log.d("NexaScreenAssist", "screen read retry package mismatch; expected=$expectedPackage actual=$rootPackage")
+                        android.util.Log.d("NexaScreenAssist", "read retry window changed")
                     if (attempt < MAX_SCREEN_READ_RETRIES)
                         scheduleScreenReadRetry(expectedPackage, attempt + 1)
                     return@Runnable
@@ -162,8 +162,6 @@ class ScreenAssistService : AccessibilityService() {
         }
         val captured = text.isNotBlank() && ScreenAssistState.capture(pkg, text.toString())
         if (captured) cancelScreenReadRetry()
-        if (BuildConfig.DEBUG && (captured || ScreenAssistState.isArmed()))
-            android.util.Log.d("NexaScreenAssist", "read event inspected external root; package=$pkg nodes=$visited captured=${text.isNotBlank()} length=${text.length}")
     }
 
     override fun onCreate() {
@@ -393,16 +391,6 @@ class ScreenAssistService : AccessibilityService() {
         val root = (try { externalWindowRoot() } catch (_: Exception) { null })
             ?: try { externalEventSourceRoot(event, pkg) } catch (_: Exception) { null }
         if (root == null) {
-            if (BuildConfig.DEBUG && ScreenAssistState.isArmed()) {
-                val windowSummary = try {
-                    windows.orEmpty().take(8).joinToString(",") { window ->
-                        val windowPackage = try { window.root?.packageName?.toString().orEmpty() } catch (_: Exception) { "?" }
-                        "${window.type}:$windowPackage"
-                    }
-                } catch (_: Exception) { "unavailable" }
-                val activePackage = try { rootInActiveWindow?.packageName?.toString().orEmpty() } catch (_: Exception) { "unavailable" }
-                android.util.Log.d("NexaScreenAssist", "read event had no permitted external root; eventPackage=$pkg type=${event.eventType} source=${event.source?.packageName} active=$activePackage windows=$windowSummary")
-            }
             if (ScreenAssistState.isArmed()) scheduleScreenReadRetry(pkg, 0)
             return
         }
@@ -410,7 +398,7 @@ class ScreenAssistService : AccessibilityService() {
         val rootPkg = root.packageName?.toString().orEmpty()
         if (rootPkg != pkg) {
             if (BuildConfig.DEBUG && ScreenAssistState.isArmed())
-                android.util.Log.d("NexaScreenAssist", "read event/root package mismatch; eventPackage=$pkg rootPackage=$rootPkg type=${event.eventType}")
+                android.util.Log.d("NexaScreenAssist", "read event window changed")
             if (ScreenAssistState.isArmed()) scheduleScreenReadRetry(pkg, 0)
             return
         }

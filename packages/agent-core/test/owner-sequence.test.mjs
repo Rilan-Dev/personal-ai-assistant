@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {AgentHarness, ToolRegistry} from "../src/runtime.ts";
 import {InMemoryActionJournal} from "../src/journal.ts";
-import {androidIntentPlanner} from "../src/android-planner.ts";
 import {createOwnerSequentialPlanner,parseOwnerMultiToolRequest,
   evidenceForOwnerStep} from "../src/owner-sequence.ts";
+
+const exactSequenceModel={async next(request,observations){
+  const call=parseOwnerMultiToolRequest(request)?.[observations.length];
+  return call?{type:"tool",call}:{type:"clarify",question:"No requested step remains."};
+}};
 
 test("exact owner sequence parses six bounded steps and preserves quoted text",()=>{
   const plan=parseOwnerMultiToolRequest(
@@ -62,7 +66,7 @@ test("a verified read-only sequence uses one durable AgentHarness session and bo
       execute:async()=>{calls.push(id);return {status:"success",data};}});
   }
   const journal=new InMemoryActionJournal();
-  const harness=new AgentHarness(registry,createOwnerSequentialPlanner(androidIntentPlanner));
+  const harness=new AgentHarness(registry,createOwnerSequentialPlanner(exactSequenceModel,true));
   const result=await harness.run({request:"Check battery then check storage",
     sessionId:"owner-task-1",grantedCapabilities:new Set(),journal,maxSteps:6});
   assert.equal(result.status,"completed");
@@ -85,7 +89,7 @@ test("a sensitive step pauses for approval and resumes only once",async()=>{
     validateInput:x=>!!x&&typeof x==="object"&&Object.keys(x).length===0,
     execute:async()=>{reads++;return {status:"success",data:{levelPercent:55,charging:true}};}});
   const journal=new InMemoryActionJournal();
-  const harness=new AgentHarness(registry,createOwnerSequentialPlanner(androidIntentPlanner));
+  const harness=new AgentHarness(registry,createOwnerSequentialPlanner(exactSequenceModel,true));
   const options={request:"Turn flashlight on then check battery",sessionId:"owner-task-2",
     grantedCapabilities:new Set(["hardware.flashlight"]),journal,maxSteps:6};
   const offered=await harness.run(options);
@@ -110,7 +114,7 @@ test("native outcome uncertainty stops the next tool; a model result is not evid
     status:"success",data:{intentDispatched:true,verification:"destination_package_observed"}},false).safe,true);
   assert.equal(evidenceForOwnerStep(plan[1],{
     status:"success",data:{actionAccepted:true,verification:"not_observed"}},true).safe,false);
-  const planner=createOwnerSequentialPlanner(androidIntentPlanner);
+  const planner=createOwnerSequentialPlanner(exactSequenceModel,true);
   const next=await planner.next("Open Calendar then tap Search",[{
     call:plan[0],outcome:{status:"success",
       data:{intentDispatched:true,verification:"not_observed"}}
@@ -120,7 +124,7 @@ test("native outcome uncertainty stops the next tool; a model result is not evid
 });
 
 test("changed step argument and fake evidence stop the continuation",async()=>{
-  const planner=createOwnerSequentialPlanner(androidIntentPlanner);
+  const planner=createOwnerSequentialPlanner(exactSequenceModel,true);
   const plan=parseOwnerMultiToolRequest("Check battery then scroll down");
   const changed=await planner.next("Check battery then scroll down",[{
     call:{...plan[0],input:{enabled:true}},outcome:{
@@ -144,7 +148,7 @@ test("six-step sequence has an extra completion turn and never claims success ea
     "device.storage_status":{totalGb:64,freeGb:24},
     "device.status":{platform:"android",accessibilityEnabled:false}
   };
-  const planner=createOwnerSequentialPlanner(androidIntentPlanner);
+  const planner=createOwnerSequentialPlanner(exactSequenceModel,true);
   const observations=steps.map(call=>({call,outcome:{
     status:"success",data:data[call.toolId]
   }}));
@@ -244,7 +248,7 @@ test("recipient evidence is not a generic window-change or a model assertion",as
     recipientMatched:true,submitted:false,sent:true}),false);
   assert.equal(check(2,{verification:"exact_text_visible",
     recipientMatched:false,submitted:false,sent:false}),false);
-  const planner=createOwnerSequentialPlanner(androidIntentPlanner);
+  const planner=createOwnerSequentialPlanner(exactSequenceModel,true);
   const stopped=await planner.next(request,[{
     call:steps[0],outcome:{status:"success",data:{
       intentDispatched:true,verification:"destination_package_observed"}}
@@ -295,7 +299,7 @@ test("multi-step native continuation requires independently observed app destina
   const request='Open WhatsApp then open chat with Mom then prepare WhatsApp message for Mom saying "Please call later"';
   const steps=parseOwnerMultiToolRequest(request);
   assert.equal(steps?.length,3);
-  const planner=createOwnerSequentialPlanner(androidIntentPlanner);
+  const planner=createOwnerSequentialPlanner(exactSequenceModel,true);
   const claimed=steps[0];
   const unverified=await planner.next(request,[{
     call:claimed,outcome:{status:"success",data:{

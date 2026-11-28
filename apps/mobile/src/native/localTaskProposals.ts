@@ -21,13 +21,8 @@ type LocalTaskBridge={
   clearCancelledOwnerTaskDetails?(taskId:string):Promise<boolean>;
   clearFinishedOwnerTaskDetails?(taskId:string):Promise<boolean>;
   consumePendingOwnerTaskReview?():Promise<string|null>;
-  admitOwnerReadOnlyPlan(planJson:string):Promise<boolean>;
-  prepareOwnerGoalReadPlan?(taskId:string,expectedRevision:number):Promise<boolean>;
   reviseOwnerTaskProposal(taskId:string,expectedRevision:number,goal:string):Promise<boolean>;
   ownerTaskReviewDetail(taskId:string):Promise<string>;
-  reviewOwnerReadOnlyPlan?(taskId:string):Promise<string>;
-  runReviewedOwnerReadOnlyPlan?(taskId:string,revision:number):Promise<string>;
-  continueReviewedOwnerReadOnlyPlan?(taskId:string,revision:number):Promise<string>;
 };
 const id=/^[a-zA-Z0-9][a-zA-Z0-9_-]{7,99}$/;
 const ownerReviewPolicy=(value:unknown)=>value==='owner-review-v1'||value==='owner-preview-v1';
@@ -164,20 +159,6 @@ export async function readLocalTaskDetail(taskId:string):Promise<LocalTaskReview
 }
 
 
-/** Only stores trusted, low-risk, non-executable plans; Android independently
- * validates the task identity, policy, tool registry and every step.
- */
-export async function admitLocalReadOnlyTaskPlan(plan:unknown):Promise<boolean>{
-  const serialized=JSON.stringify(plan);
-  if(serialized.length<32||serialized.length>12_000)
-    throw Error('Task plan size invalid');
-  const api=bridge();
-  if(typeof api.admitOwnerReadOnlyPlan!=='function')
-    throw Error('Native task coordinator storage unavailable');
-  return await api.admitOwnerReadOnlyPlan(serialized)===true;
-}
-
-
 /** Typed requests and spoken owner transcripts only prefill an existing review. */
 export function parseOwnerTaskReviewIntent(input:unknown):string|null {
   if(typeof input!=='string'||input.length<10||input.length>420||
@@ -214,60 +195,6 @@ export async function consumePendingOwnerTaskReview():Promise<PendingOwnerTaskRe
   return value as PendingOwnerTaskReview;
 }
 
-/** A saved owner goal from any of the four native origins becomes a
- * restricted read-only plan; native Android independently validates intent,
- * owner, origin, revision and the encrypted stored goal transactionally.
- */
-export async function prepareOwnerGoalReadPlan(
-  taskId:string,expectedRevision:number
-):Promise<boolean>{
-  if(!id.test(taskId)||!Number.isSafeInteger(expectedRevision)||expectedRevision<1)
-    throw Error('Invalid owner task revision');
-  const api=bridge();
-  if(typeof api.prepareOwnerGoalReadPlan!=='function')
-    throw Error('Update Nexa to prepare a saved native task plan');
-  return (await api.prepareOwnerGoalReadPlan(taskId,expectedRevision))===true;
-}
-
-/** Native-only reviewed plan metadata; plaintext arguments never reach React Native. */
-export type OwnerReadOnlyStep={
-  ordinal:number;
-  toolId:'device.status'|'device.battery_status'|'device.storage_status';
-  status:'planned'|'pending'|'outcome_unknown'|'verified'|'uncertain'|'cancelled';
-  evidence:'native_reading';
-};
-export async function inspectOwnerReadOnlyPlan(taskId:string):Promise<OwnerReadOnlyStep[]>{
-  if(!id.test(taskId))throw Error('Invalid task identity');
-  const api=bridge();
-  if(typeof api.reviewOwnerReadOnlyPlan!=='function')
-    throw Error('Native plan review unavailable');
-  const raw=await api.reviewOwnerReadOnlyPlan(taskId);
-  if(typeof raw!=='string'||raw.length>8000)throw Error('Invalid plan review response');
-  const value:unknown=JSON.parse(raw);
-  if(!Array.isArray(value)||value.length>8)throw Error('Invalid step list');
-  const steps=value as OwnerReadOnlyStep[];
-  for(let index=0;index<steps.length;index++){
-    const step=steps[index];
-    if(!step||typeof step!=='object'||step.ordinal!==index||
-      !['device.status','device.battery_status','device.storage_status'].includes(String(step.toolId))||
-      !['planned','pending','outcome_unknown','verified','uncertain','cancelled'].includes(String(step.status))||
-      step.evidence!=='native_reading')throw Error('Unrecognized native step');
-  }
-  return steps;
-}
-export async function runOwnerReviewedReadOnlyPlan(taskId:string,revision:number):Promise<string>{
-  if(!id.test(taskId)||!Number.isSafeInteger(revision)||revision<1)
-    throw Error('Invalid task revision');
-  const api=bridge();
-  if(typeof api.runReviewedOwnerReadOnlyPlan!=='function')
-    throw Error('Native reviewed plan executor unavailable');
-  const result=await api.runReviewedOwnerReadOnlyPlan(taskId,revision);
-  if(typeof result!=='string'||!result||result.length>1200)
-    throw Error('Unable to verify native reviewed plan outcome');
-  return result;
-}
-
-
 /** Never delete the durable task ID, approvals, events or no-replay tombstones. */
 export async function clearCancelledOwnerTaskDetails(taskId:string):Promise<boolean>{
   if(!id.test(taskId))throw Error('Invalid task identity');
@@ -275,24 +202,6 @@ export async function clearCancelledOwnerTaskDetails(taskId:string):Promise<bool
   if(typeof api.clearCancelledOwnerTaskDetails!=='function')
     throw Error('Update Nexa to clear encrypted task details');
   return (await api.clearCancelledOwnerTaskDetails(taskId))===true;
-}
-
-
-/** A deliberate owner-only continuation of still-unclaimed native read steps.
- * Already claimed or uncertain outcomes can never be retried through this.
- */
-export async function continueOwnerReviewedReadOnlyPlan(
-  taskId:string,revision:number
-):Promise<string>{
-  if(!id.test(taskId)||!Number.isSafeInteger(revision)||revision<1)
-    throw Error('Invalid task continuation revision');
-  const api=bridge();
-  if(typeof api.continueReviewedOwnerReadOnlyPlan!=='function')
-    throw Error('Update Nexa before continuing a native task');
-  const result=await api.continueReviewedOwnerReadOnlyPlan(taskId,revision);
-  if(typeof result!=='string'||!result||result.length>1200)
-    throw Error('Unable to verify native task continuation result');
-  return result;
 }
 
 

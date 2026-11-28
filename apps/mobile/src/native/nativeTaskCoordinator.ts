@@ -1,62 +1,13 @@
 import {NativeModules,Platform} from 'react-native';
 
-const battery=new Set([
-  'battery','battery status','battery level','battery percentage',
-  'check battery','check my battery','what is my battery',
-  'what is my battery percentage','how much battery do i have',
-  'how much battery is left',"what's my battery percentage"
-]);
-const storage=new Set([
-  'storage','phone storage','storage status','device storage',
-  'check storage','check my storage','how much storage do i have',
-  'how much storage is free','how much storage is left',
-  'what is my storage','what is my phone storage'
-]);
-/** Exact natural-language owner intent; never a provider-supplied function call. */
-export function ownerDeviceFactKind(value:unknown):'battery'|'storage'|null {
-  if(typeof value!=='string'||value.length<3||value.length>150||
-    Array.from(value).some(char=>char.charCodeAt(0)<32))return null;
-  const normalized=value.trim().toLowerCase().replace(/^hey nexa(?:,|\s)+/,'')
-    .replace(/[.?!,]+$/,'').trim();
-  return battery.has(normalized)?'battery':storage.has(normalized)?'storage':null;
-}
-/** Exact owner request for non-sensitive device diagnostics. A model tool
- * selection cannot broaden this grammar into screen or application controls.
- */
-export function ownerDeviceStatusIntent(value:unknown):boolean{
-  if(typeof value!=='string'||value.length<5||value.length>150||
-    Array.from(value).some(char=>char.charCodeAt(0)<32))return false;
-  const normalized=value.trim().toLowerCase()
-    .replace(/^hey nexa(?:,|\s)+/,'').replace(/[.?!,]+$/,'').trim();
-  return ['device status','check device status','phone status',
-    'check my phone status'].includes(normalized);
-}
-
 type TaskNativeBridge={
-  runOwnerDeviceRead(request:string):Promise<string>;
-  runOwnerReadOnlyPlan(request:string):Promise<string>;
   recentNativeTaskTimeline(limit:number):Promise<string>;
   recentUnifiedTaskTimeline(limit:number):Promise<string>;
   redactTerminalLegacyVoiceTask?(taskId:string):Promise<boolean>;
   revokeNativeTask(taskId:string):Promise<boolean>;
 };
 export const nativeTaskCoordinatorAvailable=()=>Platform.OS==='android' &&
-  typeof NativeModules.PAAConversationHistory?.runOwnerDeviceRead==='function';
-
-/**
- * Native Kotlin owns creation, mandate check, pre-claim, Android observation,
- * evidence and final status. JavaScript cannot select task IDs or statuses.
- */
-export async function runOwnerDeviceRead(request:string):Promise<string>{
-  if(!ownerDeviceFactKind(request))throw Error('Unsupported device reading');
-  if(!nativeTaskCoordinatorAvailable())
-    throw Error('Update Nexa to use the on-device task coordinator');
-  const bridge=NativeModules.PAAConversationHistory as TaskNativeBridge;
-  const output=await bridge.runOwnerDeviceRead(request);
-  if(typeof output!=='string'||!output.trim()||output.length>600)
-    throw Error('Android returned no verifiable task result');
-  return output;
-}
+  typeof NativeModules.PAAConversationHistory?.recentNativeTaskTimeline==='function';
 
 
 /** Only non-sensitive, owner-visible task metadata leaves the native coordinator. */
@@ -68,7 +19,7 @@ export type NativeTaskSummary={
   status:'ready'|'running'|'completed'|'cancelled'|'uncertain';
   revision:number;
   updatedAt:number;
-  operation:'get_battery_level'|'get_storage_usage';
+  operation:'get_battery_level'|'get_storage_usage'|'get_visible_controls';
   stepStatus:'pending'|'outcome_unknown'|'verified'|'cancelled'|'uncertain';
   observation:'none'|'verified';
 };
@@ -84,7 +35,7 @@ const validSummary=(input:unknown):input is NativeTaskSummary=>{
     ['ready','running','completed','cancelled','uncertain'].includes(String(x.status))&&
     Number.isSafeInteger(x.revision)&&Number(x.revision)>0&&
     Number.isSafeInteger(x.updatedAt)&&Number(x.updatedAt)>0&&
-    ['get_battery_level','get_storage_usage'].includes(String(x.operation))&&
+    ['get_battery_level','get_storage_usage','get_visible_controls'].includes(String(x.operation))&&
     ['pending','outcome_unknown','verified','cancelled','uncertain'].includes(String(x.stepStatus))&&
     ['none','verified'].includes(String(x.observation));
 };
@@ -105,29 +56,6 @@ export async function revokeNativeTask(taskId:string):Promise<boolean>{
     typeof NativeModules.PAAConversationHistory?.revokeNativeTask!=='function')
     throw Error('Native task revocation unavailable');
   return (await (NativeModules.PAAConversationHistory as TaskNativeBridge).revokeNativeTask(taskId))===true;
-}
-
-
-/** Two independent read-only facts may share one bounded durable task ID. */
-export function ownerReadOnlyPlanKinds(value:unknown):Array<'battery'|'storage'>|null{
-  if(typeof value!=='string'||value.length<15||value.length>420||
-     Array.from(value).some(x=>x.charCodeAt(0)<32))return null;
-  const pieces=value.trim().split(/\s+(?:and then|then|and)\s+/i);
-  if(pieces.length<2||pieces.length>4)return null;
-  const kinds=pieces.map(x=>ownerDeviceFactKind(x));
-  if(kinds.some(x=>x===null))return null;
-  const confirmed=kinds as Array<'battery'|'storage'>;
-  return new Set(confirmed).size===confirmed.length?confirmed:null;
-}
-export async function runOwnerReadOnlyPlan(request:string):Promise<string>{
-  if(!ownerReadOnlyPlanKinds(request))throw Error('Unsupported multi-step device plan');
-  const api=NativeModules.PAAConversationHistory as TaskNativeBridge|undefined;
-  if(Platform.OS!=='android'||typeof api?.runOwnerReadOnlyPlan!=='function')
-    throw Error('Update Nexa to run secure multi-step device plans');
-  const result=await api.runOwnerReadOnlyPlan(request);
-  if(typeof result!=='string'||result.length<1||result.length>1000)
-    throw Error('Native task plan returned no verified outcome');
-  return result;
 }
 
 

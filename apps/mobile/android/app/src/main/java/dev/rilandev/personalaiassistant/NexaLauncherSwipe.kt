@@ -29,7 +29,7 @@ internal object NexaLauncherSwipe {
         val accepted=pkg==resolved || (pkg=="com.transsion.XOSLauncher" &&
             (resolved.isBlank() || resolved=="android"))
         if(BuildConfig.DEBUG)android.util.Log.d("NexaLauncherSwipe",
-            "home package check rootPackage=$pkg resolvedHomePackage=$resolved accepted=$accepted")
+            "home package check accepted=$accepted")
         return accepted
     }
 
@@ -95,7 +95,7 @@ internal object NexaLauncherSwipe {
             }
             if(queue.isNotEmpty()){
                 if(BuildConfig.DEBUG)android.util.Log.d("NexaLauncherSwipe",
-                    "launcher hierarchy incomplete; visited=$visited")
+                    "launcher hierarchy incomplete")
                 return null
             }
         } catch(_:Exception) {
@@ -131,8 +131,7 @@ internal object NexaLauncherSwipe {
         val minimumGap=max(24,(width*0.04f).roundToInt())
         if(bestStart<0 || bestGap<minimumGap){
             if(BuildConfig.DEBUG)android.util.Log.d("NexaLauncherSwipe",
-                "no empty horizontal band; visited=$visited blockers=${blocked.size} " +
-                    "largestGapPx=$bestGap minimumGapPx=$minimumGap")
+                "launcher swipe target unavailable")
             return null
         }
         return (bestStart+bestEnd)/2f
@@ -152,12 +151,11 @@ internal object NexaLauncherSwipe {
         val y=findEmptyHorizontalBandY(root,bounds,startX,endX)
             ?:run{
                 if(BuildConfig.DEBUG)android.util.Log.d("NexaLauncherSwipe",
-                    "no safe band; rootPackage=${root.packageName} bounds=${bounds.flattenToString()}")
+                    "launcher swipe denied; no unobstructed path")
                 return "No clear horizontal launcher area is available. No gesture attempted."
             }
         if(BuildConfig.DEBUG)android.util.Log.d("NexaLauncherSwipe",
-            "dispatch one launcher scroll; direction=$direction rootPackage=${root.packageName} " +
-                "windowId=${root.windowId} y=${y.roundToInt()} bounds=${bounds.flattenToString()}")
+            "dispatching one verified launcher swipe")
         val path=Path().apply {
             moveTo(startX,y)
             lineTo(endX,y)

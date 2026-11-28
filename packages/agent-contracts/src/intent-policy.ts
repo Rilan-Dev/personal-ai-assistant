@@ -54,7 +54,7 @@ export function parseChromeSearchIntent(request: string): string | null {
 }
 
 export type NativeOwnerIntent = {
-  toolId: "device.status" | "device.battery_status" | "device.set_flashlight" |
+  toolId: "device.status" | "device.battery_status" | "device.storage_status" | "device.inspect_home_apps" | "device.set_flashlight" |
     "device.open_camera" | "device.open_app" | "device.browser_search" |
     "device.open_notification_shade";
   input: Record<string, unknown>;
@@ -75,6 +75,8 @@ export function parseNativeOwnerIntent(request: string): NativeOwnerIntent | nul
   if(chromeQuery) return {toolId:"device.browser_search",input:{query:chromeQuery}};
   const text = normalizeNativeRequest(request);
   if (text === null) return null;
+  if (/^(?:inspect|check|show|scan) (?:the )?(?:five|5) (?:home )?apps(?: on (?:my )?home screen)?$/.test(text))
+    return {toolId:"device.inspect_home_apps",input:{}};
   if (new Set([
     "open notification bar", "open the notification bar", "open notifications",
     "open the notifications", "show notifications", "show my notifications",
@@ -86,8 +88,22 @@ export function parseNativeOwnerIntent(request: string): NativeOwnerIntent | nul
   if (desired !== null) return {toolId:"device.set_flashlight",input:{enabled:desired}};
   if (/^(?:check|show|what is|what's) (?:my |the )?(?:agent |device )?status$/.test(text))
     return {toolId:"device.status",input:{}};
+  if (new Set([
+    "battery", "battery status", "battery level", "battery percentage",
+    "check battery", "check my battery", "what is my battery",
+    "what is my battery percentage", "how much battery do i have",
+    "how much battery is left", "what's my battery percentage"
+  ]).has(text))
+    return {toolId:"device.battery_status",input:{}};
   if (/^(?:(?:check|show|what is|what's) (?:my |the )?(?:device |phone )?(?:battery|charge)(?: level| status| percentage| percent)?|(?:what is|what's) (?:my |the )?(?:device |phone )?(?:battery|charge) percentage|how much (?:battery|charge) (?:do i have|is left)|how (?:much|many) percent (?:battery|charge) (?:do i have|is left))$/.test(text))
     return {toolId:"device.battery_status",input:{}};
+  if (new Set([
+    "storage", "phone storage", "storage status", "device storage",
+    "check storage", "check my storage", "how much storage do i have",
+    "how much storage is free", "how much storage is left",
+    "what is my storage", "what is my phone storage"
+  ]).has(text))
+    return {toolId:"device.storage_status",input:{}};
   if (/^(?:open|launch|start|turn on) (?:my |the )?camera(?: app)?$/.test(text))
     return {toolId:"device.open_camera",input:{}};
   const app = text.match(/^(?:open|launch|start) (?:my |the )?(whatsapp business|whatsapp)(?: app)?$/);
@@ -98,6 +114,46 @@ export function parseNativeOwnerIntent(request: string): NativeOwnerIntent | nul
     if (isLaunchableAppLabel(label)) return {toolId:"device.open_app",input:{app:label}};
   }
   return null;
+}
+
+export type NativeOwnerFactPlanStep = {
+  toolId: "device.battery_status" | "device.storage_status";
+  input: Record<string, unknown>;
+};
+
+/**
+ * Recognize one or two explicit read-only battery/storage facts as a scope
+ * boundary. This returns no execution order: the model chooses each next tool.
+ */
+export function parseNativeOwnerFactPlan(request: string): NativeOwnerFactPlanStep[] | null {
+  if (typeof request !== "string" || request.length < 3 || request.length > 420 ||
+      /[\x00-\x1f]/.test(request)) return null;
+  const parts = request.trim().split(/\s+(?:and then|then|and)\s+/i);
+  if (parts.length < 1 || parts.length > 2 || parts.some(part => part.length < 3)) return null;
+  const plan: NativeOwnerFactPlanStep[] = [];
+  for (const part of parts) {
+    const intent = parseNativeOwnerIntent(part);
+    if (!intent || (intent.toolId !== "device.battery_status" &&
+        intent.toolId !== "device.storage_status")) return null;
+    if (plan.some(step => step.toolId === intent.toolId)) return null;
+    plan.push({toolId: intent.toolId, input: {}});
+  }
+  return plan;
+}
+
+/** Authorize one model-proposed step in an owner-scoped fact plan. */
+export function requestAllowsNativeOwnerFactPlanTool(
+  request: string,
+  toolId: string,
+  input: Record<string, unknown>,
+  observedToolIds: readonly string[] = []
+): boolean {
+  if (!input || typeof input !== "object" || Array.isArray(input) ||
+      Object.keys(input).length !== 0) return false;
+  const plan = parseNativeOwnerFactPlan(request);
+  if (!plan) return false;
+  const observed = new Set(observedToolIds);
+  return plan.some(step => step.toolId === toolId && !observed.has(toolId));
 }
 
 export function requestAllowsNativeTool(

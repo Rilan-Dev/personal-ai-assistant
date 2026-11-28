@@ -19,7 +19,7 @@ test('routes ACA and work-data reads to the canonical business chat', () => {
   ]) assert.deepEqual(classifyAcaBusinessIntent(request), { kind: 'business_read' }, request);
 });
 
-test('blocks ACA business writes before any Nexa planner can execute them', () => {
+test('routes explicit ACA business writes to the shared server policy and approval flow', () => {
   for (const request of [
     'Send an email to the supplier',
     'Schedule a meeting with the customer',
@@ -27,6 +27,7 @@ test('blocks ACA business writes before any Nexa planner can execute them', () =
     'Change the sales agent provider configuration in ACA',
     'Create an invoice for the customer',
   ]) assert.deepEqual(classifyAcaBusinessIntent(request), { kind: 'business_write' }, request);
+  assert.doesNotMatch(app, /ACA business actions are read-only in this Nexa release/);
 });
 
 test('does not misroute Android and personal messaging work into ACA', () => {

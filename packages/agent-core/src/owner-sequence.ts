@@ -229,6 +229,19 @@ export function parseOwnerMultiToolRequest(raw:unknown):readonly ToolCall[]|null
       input:Object.freeze({...s.input})})));
 }
 
+/** Match a model proposal to the single next owner-authorized sequence step. */
+export function exactOwnerSequenceStep(raw:unknown,ordinal:number,
+  toolId:string,input:Record<string,unknown>):ToolCall|null {
+  if(!Number.isInteger(ordinal)||ordinal<0)return null;
+  const expected=parseOwnerMultiToolRequest(raw)?.[ordinal];
+  if(!expected||expected.toolId!==toolId||Object.keys(input).length!==Object.keys(expected.input).length)
+    return null;
+  const exact=Object.entries(expected.input).every(([key,value])=>
+    Object.prototype.hasOwnProperty.call(input,key)&&
+    JSON.stringify(input[key])===JSON.stringify(value));
+  return exact?expected:null;
+}
+
 export type StepEvidence={safe:boolean;reason:string};
 /**
  * Evidence is independently produced by Android. Intent dispatch, queued
@@ -256,6 +269,11 @@ export function evidenceForOwnerStep(call:ToolCall,outcome:ToolOutcome,
     return {safe:typeof x.observation==="string"&&
        x.observation.startsWith("Visible non-sensitive controls in ")&&
        x.actionPerformed===false,reason:"Visible controls were not observed"};
+  if(call.toolId==="device.inspect_home_apps")
+    return {safe:x.evidence==="android_launcher_aggregate"&&x.actionPerformed===false&&
+        typeof x.report==="string"&&x.report.length<=950&&
+        /^HOME_PILOT(?:_READ_ONLY)?: [A-Za-z0-9 .,;:/()=-]+$/.test(x.report),
+      reason:"The bounded launcher observation was not verified"};
   if(call.toolId==="device.set_flashlight")
     return {safe:x.verification==="observed"&&typeof x.enabled==="boolean"&&
         x.enabled===call.input.enabled,reason:"Flashlight state was not verified"};
@@ -313,7 +331,7 @@ export function evidenceForOwnerStep(call:ToolCall,outcome:ToolOutcome,
   return {safe:false,reason:"Unsupported step evidence"};
 }
 
-export function createOwnerSequentialPlanner(fallback:Planner):Planner {
+export function createOwnerSequentialPlanner(fallback:Planner,modelSelectsTools=true):Planner {
   return {async next(request,observations,signal){
     const steps=parseOwnerMultiToolRequest(request);
     if(!steps)return fallback.next(request,observations,signal);
@@ -342,6 +360,16 @@ export function createOwnerSequentialPlanner(fallback:Planner):Planner {
         ? `${String(final.call.input.appId).toUpperCase()} shows the exact requested message in the selected conversation. Delivery status was not verified.`
         : "Finished "+steps.length+" owner-requested steps with Android evidence. No Send, Submit or payment was performed."};
     }
-    return {type:"tool",call:steps[observations.length]};
+    if(!modelSelectsTools)
+      return {type:"clarify",question:"Connect a configured model to select each registered tool in this task. No action was executed."};
+    const decision=await fallback.next(request,observations,signal);
+    if(signal?.aborted)return {type:"clarify",question:"Task was stopped by the owner."};
+    if(decision.type==="clarify")return decision;
+    const selected=decision.type==="tool"
+      ?exactOwnerSequenceStep(request,observations.length,
+        decision.call.toolId,decision.call.input):null;
+    return selected
+      ?{type:"tool",call:selected}
+      :{type:"clarify",question:"The model did not select the exact next tool authorized by this request. No further action was taken."};
   }};
 }

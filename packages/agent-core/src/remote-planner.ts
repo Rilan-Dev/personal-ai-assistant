@@ -1,6 +1,13 @@
 import type { Planner } from "./runtime.ts";
 import type { ToolCall, ToolOutcome, PlannerDecision } from "../../agent-contracts/src/index.ts";
-import { requestAllowsNativeTool } from "../../agent-contracts/src/intent-policy.ts";
+import {
+  parseNativeOwnerFactPlan,
+  requestAllowsNativeOwnerFactPlanTool,
+  requestAllowsNativeTool
+} from "../../agent-contracts/src/intent-policy.ts";
+import { exactOwnerSequenceStep, parseOwnerMultiToolRequest } from "./owner-sequence.ts";
+import { exactReadOnlyScreenTool } from "./screen-agent.ts";
+import { isDynamicActionAllowed, visibleControlSummary } from "./direct-provider.ts";
 
 /**
  * Mobile-side LangGraph planning adapter. The backend returns suggestions
@@ -29,7 +36,8 @@ export function validateAgentEndpoint(raw: string): string {
   return address.origin;
 }
 
-function minimalOutcome(outcome: ToolOutcome): ToolOutcome {
+function minimalOutcome(outcome: ToolOutcome, includeFactValues=true,
+  toolId?:string,includeVisibleLabels=true): ToolOutcome {
   if (outcome.status !== "success") {
     return outcome.status === "blocked"
       ? { status: "blocked", reason: "Device policy rejected this action" }
@@ -38,13 +46,21 @@ function minimalOutcome(outcome: ToolOutcome): ToolOutcome {
   const data = outcome.data;
   if (data !== null && typeof data === "object" && !Array.isArray(data)) {
     const value = data as Record<string, unknown>;
+    if(toolId==="device.visible_controls"){
+      const summary=value.evidence==="android_accessibility"
+        ?visibleControlSummary(value):null;
+      if(!summary)return {status:"error",message:"Device tool failed"};
+      return {status:"success",data:includeVisibleLabels
+        ?{packageId:summary.packageId,labels:summary.labels.slice(0,12)}
+        :{observed:true}};
+    }
     return { status: "success", data: {
       ...(typeof value.intentDispatched === "boolean" ? {intentDispatched: value.intentDispatched} : {}),
       ...(value.verification === "not_observed" ? {verification: value.verification} : {}),
       ...(typeof value.platform === "string" ? {platform: value.platform.slice(0, 25)} : {}),
-      ...(Number.isInteger(value.levelPercent) && Number(value.levelPercent) >= 0 && Number(value.levelPercent) <= 100
+      ...(includeFactValues && Number.isInteger(value.levelPercent) && Number(value.levelPercent) >= 0 && Number(value.levelPercent) <= 100
           ? {levelPercent: Number(value.levelPercent)} : {}),
-      ...(typeof value.charging === "boolean" ? {charging: value.charging} : {}),
+      ...(includeFactValues && typeof value.charging === "boolean" ? {charging: value.charging} : {}),
       ...(typeof value.enabled === "boolean" && value.verification === "observed"
         ? {enabled: value.enabled, verification: "observed"} : {})
     }};
@@ -74,7 +90,15 @@ export function createRemotePlanner(config: RemotePlannerConfig): Planner {
   const origin = validateAgentEndpoint(config.baseUrl);
   if (config.token.length < 32) throw new Error("Agent token must contain at least 32 characters.");
   const ids: string[] = [...new Set(config.availableToolIds)].filter(id =>
-    id === "device.status" || id === "device.battery_status" || id === "device.set_flashlight" || id === "device.open_camera" || id === "device.open_app" || id === "device.open_notification_shade"
+    id === "device.status" || id === "device.battery_status" || id === "device.storage_status" ||
+    id === "device.inspect_home_apps" || id === "device.set_flashlight" || id === "device.open_camera" ||
+    id === "device.open_app" || id === "device.open_notification_shade" ||
+    id === "device.visible_controls" || id === "screen.scroll" || id === "screen.tap_label" ||
+    id === "screen.tap_observed" || id === "screen.key_action" ||
+    id === "screen.observe" || id === "screen.suggest_navigation" ||
+    id === "screen.open_whatsapp_chat" || id === "screen.compose_whatsapp" ||
+    id === "screen.send_whatsapp" || id === "screen.compose_message" ||
+    id === "screen.send_message" || id === "screen.fill_text"
   );
   if (!ids.length) throw new Error("No supported device tools available for remote planning.");
   const allowed = new Set(ids);
@@ -82,10 +106,15 @@ export function createRemotePlanner(config: RemotePlannerConfig): Planner {
   return {
     async next(request, observations: readonly {call: ToolCall; outcome: ToolOutcome}[], signal) {
       if (signal?.aborted) throw new Error("Cancelled");
-      // Never forward raw tool responses, screen content, or contact information.
+      const ownerFactPlan=parseNativeOwnerFactPlan(request);
+      const ownerSequence=parseOwnerMultiToolRequest(request);
+      // Send only verified status and, for a currently approved screen task,
+      // the local extractor's safe visible-control labels. Raw screen text,
+      // snapshots, contact data and message contents never leave the phone.
       const safe = observations.map(o => ({
         call: { callId: o.call.callId, toolId: o.call.toolId, input: {} },
-        outcome: minimalOutcome(o.outcome)
+        outcome: minimalOutcome(o.outcome,ownerFactPlan===null&&ownerSequence===null,
+          o.call.toolId,ownerSequence===null)
       })).filter(o => allowed.has(o.call.toolId));
       const controller = new AbortController();
       const listener = () => controller.abort();
@@ -102,11 +131,23 @@ export function createRemotePlanner(config: RemotePlannerConfig): Planner {
         const body = await response.text();
         if (body.length > 16000) throw new Error("Invalid planner response");
         const decision = ensureDecision((JSON.parse(body) as {decision?: unknown}).decision, allowed);
-        if (decision.type === "tool" &&
-            !requestAllowsNativeTool(request, decision.call.toolId, decision.call.input)) {
+        const ownerFactStep=decision.type==="tool"&&requestAllowsNativeOwnerFactPlanTool(
+          request,decision.call.toolId,decision.call.input,
+          observations.map(item=>item.call.toolId));
+        const ownerSequenceStep=decision.type==="tool"
+          ?exactOwnerSequenceStep(request,observations.length,
+            decision.call.toolId,decision.call.input):null;
+        const readOnlyScreenStep=decision.type==="tool"
+          ?exactReadOnlyScreenTool(request,decision.call.toolId,decision.call.input):null;
+        const dynamicScreenStep=decision.type==="tool"&&
+          isDynamicActionAllowed(request,decision.call.toolId,decision.call.input,observations);
+        if (decision.type === "tool" && !requestAllowsNativeTool(request,
+            decision.call.toolId, decision.call.input) && !ownerFactStep &&
+            !ownerSequenceStep && !readOnlyScreenStep && !dynamicScreenStep) {
           return { type: "clarify", question: "The remote planner proposed an action outside this request. Nothing was executed." };
         }
-        return decision;
+        return ownerSequenceStep&&decision.type==="tool"
+          ?{type:"tool",call:ownerSequenceStep}:decision;
       } catch {
         throw new Error("Remote planner request failed");
       } finally {

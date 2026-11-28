@@ -541,7 +541,7 @@ class AgentJournalModule(context: ReactApplicationContext) : ReactContextBaseJav
         try {
             require(data.toByteArray(StandardCharsets.UTF_8).size <= 64 * 1024)
             val json = JSONObject(data)
-            require(json.optInt("version") == 1 && json.optString("sessionId") == s)
+            require(json.optInt("version") in 1..2 && json.optString("sessionId") == s)
             synchronized(lock) {
                 // One SharedPreferences transaction makes latest pointer and
                 // encrypted task snapshot durable together.

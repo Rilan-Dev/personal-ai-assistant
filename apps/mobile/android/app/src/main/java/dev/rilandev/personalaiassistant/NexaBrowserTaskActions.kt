@@ -61,26 +61,26 @@ internal object NexaBrowserTaskActions {
                                    surfaceStillValid:()->Boolean={true}):NavigationReceipt{
         if(origin !in setOf("chat","live-voice","assistant-role","overlay") ||
             !ScreenAssistState.connected || ScreenAssistService.active!==service) {
-            if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","$kind precondition=service_or_origin")
+            if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","navigation precondition=service_or_origin")
             return NavigationReceipt.DENIED
         }
         val keyguard=context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         if(keyguard?.isKeyguardLocked==true) {
-            if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","$kind precondition=keyguard")
+            if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","navigation precondition=keyguard")
             return NavigationReceipt.DENIED
         }
         val generation=NexaNativeActionSafety.approvalFence(context)
             ?:run {
-                if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","$kind precondition=owner_fence")
+                if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","navigation precondition=owner_fence")
                 return NavigationReceipt.DENIED
             }
         val token=java.util.UUID.randomUUID().toString()
         if(!NexaUiActionJournal.claim(context,token,kind,packageName,origin=origin)) {
-            if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","$kind claim=denied")
+            if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","navigation claim=denied")
             return NavigationReceipt.DENIED
         }
         try { claimedToken(token) } catch (_:Exception) {
-            if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","$kind claim_callback=failed")
+            if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","navigation claim_callback=failed")
             return NavigationReceipt.DENIED
         }
         return try{
@@ -88,18 +88,18 @@ internal object NexaBrowserTaskActions {
                 if(!ScreenAssistState.connected ||
                     ScreenAssistService.active!==service ||
                     keyguard?.isKeyguardLocked==true) {
-                    if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","$kind dispatch_fence=service_or_keyguard")
+                    if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","navigation dispatch_fence=service_or_keyguard")
                     return@dispatchWithFence false
                 }
                 val surfaceValid=try{surfaceStillValid()}catch(_:Exception){false}
                 if(!surfaceValid) {
-                    if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","$kind dispatch_fence=surface_changed")
+                    if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","navigation dispatch_fence=surface_changed")
                     return@dispatchWithFence false
                 }
                 if(expectedWindow!=null){
                     val root=service.externalWindowRoot()
                         ?:run {
-                            if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","$kind dispatch_fence=window_missing")
+                            if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","navigation dispatch_fence=window_missing")
                             return@dispatchWithFence false
                         }
                     val unchanged=try{
@@ -110,23 +110,23 @@ internal object NexaBrowserTaskActions {
                     }catch(_:Exception){false}
                     finally{try{root.recycle()}catch(_:Exception){}}
                     if(!unchanged) {
-                        if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","$kind dispatch_fence=window_changed")
+                        if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","navigation dispatch_fence=window_changed")
                         return@dispatchWithFence false
                     }
                 }
                 val result=service.performGlobalAction(action)
-                if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","$kind android_returned=${result}")
+                if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","navigation dispatch_returned=${result}")
                 result
             }
             when(accepted){
                 true-> {
                     val committed=NexaUiActionJournal.finish(context,token,"android_accepted")
-                    if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","$kind journal_committed=${committed}")
+                    if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","navigation journal_committed=${committed}")
                     if(committed)NavigationReceipt.ACCEPTED else NavigationReceipt.UNCERTAIN
                 }
                 false,null->{
                     val committed=NexaUiActionJournal.finish(context,token,"android_rejected")
-                    if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","$kind dispatch=${if(accepted==null)"owner_fence_blocked" else "rejected"} journal_committed=${committed}")
+                    if(BuildConfig.DEBUG)android.util.Log.d("NexaNamedNavigation","navigation dispatch=${if(accepted==null)"owner_fence_blocked" else "rejected"} journal_committed=${committed}")
                     if(accepted==null)NavigationReceipt.UNCERTAIN else NavigationReceipt.DENIED
                 }
             }

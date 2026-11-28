@@ -4,32 +4,40 @@ import android.content.Context
 
 /**
  * Trusted, bounded, no-side-effect device-fact adapter shared by the native
- * coordinator's direct, ordered and owner-reviewed task paths.
+ * coordinator after the model-selected registry loop chooses an exact tool ID.
  *
  * Planner-supplied tool IDs never select an arbitrary Android method. Only
- * the explicit registry below can produce a native observation.
+ * the explicit registry below can produce a native observation; this adapter
+ * never parses natural-language requests.
  * This adapter never performs Accessibility, external-app actions or sending.
  */
 internal object NexaTaskNativeRead {
-    private val mapping = mapOf(
-        "get_battery_level" to "battery",
-        "get_storage_usage" to "storage",
-        "device.battery_status" to "battery",
-        "device.storage_status" to "storage",
-        "device.status" to "device status",
-        "get_visible_controls" to "visible screen controls",
-        "device.visible_controls" to "visible screen controls"
+    private enum class RegisteredRead {
+        BATTERY_STATUS,
+        STORAGE_STATUS,
+        DEVICE_STATUS,
+        VISIBLE_CONTROLS
+    }
+    private val registry: Map<String, RegisteredRead> = mapOf(
+        "device.battery_status" to RegisteredRead.BATTERY_STATUS,
+        "device.storage_status" to RegisteredRead.STORAGE_STATUS,
+        "device.status" to RegisteredRead.DEVICE_STATUS,
+        "get_visible_controls" to RegisteredRead.VISIBLE_CONTROLS,
+        "device.visible_controls" to RegisteredRead.VISIBLE_CONTROLS
     )
     val proposedReadTools: Set<String> =
         setOf("device.status", "device.battery_status", "device.storage_status",
             "device.visible_controls")
 
     fun observe(context: Context, trustedToolId: String): String? {
-        val exactCommand = mapping[trustedToolId] ?: return null
+        val registeredRead = registry[trustedToolId] ?: return null
         val result = try {
-            if(exactCommand=="visible screen controls")
-                NexaTaskScreenObservation.observe(context)
-            else NexaPhoneVoiceTools.deviceFacts(context, exactCommand)
+            when (registeredRead) {
+                RegisteredRead.BATTERY_STATUS -> NexaPhoneVoiceTools.batteryStatus(context)
+                RegisteredRead.STORAGE_STATUS -> NexaPhoneVoiceTools.storageStatus(context)
+                RegisteredRead.DEVICE_STATUS -> NexaPhoneVoiceTools.deviceStatus(context)
+                RegisteredRead.VISIBLE_CONTROLS -> NexaTaskScreenObservation.observe(context)
+            }
         }
             catch (_:Exception) { null }
         if (result.isNullOrBlank() || result.length > 1000 ||

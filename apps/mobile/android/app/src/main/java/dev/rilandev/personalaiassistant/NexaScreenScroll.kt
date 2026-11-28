@@ -82,7 +82,7 @@ internal object NexaScreenScroll {
             ?:return "Owner paused device actions. No scroll review started."
         val root=safeRoot(service) ?: run {
             if(BuildConfig.DEBUG)android.util.Log.d("NexaScreenScroll",
-                "preflight window unavailable; direction=$direction")
+                "preflight window unavailable")
             return "No permitted app window to scroll."
         }
         try{
@@ -90,8 +90,7 @@ internal object NexaScreenScroll {
                 !requireUniqueContainer && NexaLauncherSwipe.isHome(service,root)
             if(BuildConfig.DEBUG && direction in setOf("left","right"))
                 android.util.Log.d("NexaScreenScroll",
-                    "preflight direction=$direction rootPackage=${root.packageName} " +
-                        "windowId=${root.windowId} launcherHome=$horizontalHome")
+                    "preflight checked horizontal launcher target; eligible=$horizontalHome")
             // Launcher Workspace nodes may expose a semantic horizontal scroll
             // action that reports acceptance without moving between Home pages.
             // Use the existing bounded, proportional gesture on the verified
@@ -127,9 +126,7 @@ internal object NexaScreenScroll {
                         val actionIds=node.actionList.map { it.id }
                         val actionId=selectScrollAction(direction,actionIds)
                         if(BuildConfig.DEBUG)android.util.Log.d("NexaScreenScroll",
-                            "scan direction=$direction package=${root.packageName} " +
-                                "class=${node.className} bounds=${rect.left},${rect.top},${rect.right},${rect.bottom} " +
-                                "actions=${actionIds.joinToString(",")} selected=$actionId")
+                            "scanning permitted scroll target")
                         val area=rect.width().toLong()*rect.height().toLong()
                         if(actionId!=null && area>0L && area<500_000_000L &&
                             rect.left>=0 && rect.top>=0){
@@ -149,16 +146,14 @@ internal object NexaScreenScroll {
             }
             if(queue.isNotEmpty()) {
                 if(BuildConfig.DEBUG)android.util.Log.w("NexaScreenScroll",
-                    "preflight hierarchy truncated direction=$direction visited=$visited " +
-                        "remaining=${queue.size}")
+                    "preflight hierarchy incomplete; no target proposed")
                 return "Scrollable hierarchy exceeds the safe inspection limit. No scroll proposed."
             }
             if(requireUniqueContainer && eligibleContainers.size!=1)
                 return "Bounded scroll search requires one unique scrollable container. No gesture proposed."
             val candidate=best ?: run {
                 if(BuildConfig.DEBUG)android.util.Log.d("NexaScreenScroll",
-                    "no target direction=$direction package=${root.packageName} " +
-                        "inspected=$visited scrollableNodes=$scrollableNodeCount")
+                    "preflight found no permitted scroll target")
                 if(requireUniqueContainer || scrollableNodeCount!=0)
                     return "No visible scrollable container supports that direction."
                 if(hasVisibleInputMethodWindow(service))
@@ -192,7 +187,7 @@ internal object NexaScreenScroll {
             return "Confirm scroll ${direction} in ${tgt.pkg} within 10 seconds."
         } catch (error: Exception) {
             if(BuildConfig.DEBUG)android.util.Log.w("NexaScreenScroll",
-                "preflight failed direction=$direction exception=${error.javaClass.simpleName}")
+                "preflight failed; no scroll proposed")
             cancel()
             return "Screen changed during scroll inspection. No action requested."
         } finally { try { root.recycle() } catch (_: Exception) {} }
@@ -212,11 +207,6 @@ internal object NexaScreenScroll {
      */
     private fun reviewedTarget(root:AccessibilityNodeInfo, approved:Target):AccessibilityNodeInfo? {
         val action=approved.actionId
-        if(BuildConfig.DEBUG)android.util.Log.w("NexaScreenScroll",
-            "review root package=${root.packageName} window=${root.windowId} " +
-                "visible=${root.isVisibleToUser} targetPackage=${approved.pkg} " +
-                "targetWindow=${approved.windowId} class=${approved.classname} " +
-                "resource=${approved.resourceId} bounds=${approved.bounds} action=$action")
         if(action<0 || !root.isVisibleToUser) return null
         val queue=java.util.ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
@@ -246,8 +236,7 @@ internal object NexaScreenScroll {
         }
         val accepted=queue.isEmpty() && matching==1
         if(BuildConfig.DEBUG)android.util.Log.w("NexaScreenScroll",
-            "review result accepted=$accepted visited=$visited remaining=${queue.size} " +
-                "matching=$matching expectedAction=$action")
+            "review result accepted=$accepted")
         return if(accepted) result else null
     }
 

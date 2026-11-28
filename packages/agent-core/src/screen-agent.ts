@@ -19,6 +19,23 @@ const navigationTemplates=new Set([
  'find search in menu','open search from menu','open settings from menu',
  'find settings in menu','open menu','find search'
 ]);
+type ReadOnlyScreenRequest={toolId:'screen.observe'|'screen.suggest_navigation';input:ToolInput};
+function readOnlyScreenRequest(request:string):ReadOnlyScreenRequest|null{
+ const normalized=request.trim().toLowerCase().replace(/[?.!]+$/,'');
+ if(navigationTemplates.has(normalized))
+  return {toolId:'screen.suggest_navigation',input:{request:normalized}};
+ if(permittedQuestion(request))
+  return {toolId:'screen.observe',input:{question:request}};
+ return null;
+}
+export function exactReadOnlyScreenTool(request:string,toolId:string,
+ input:Record<string,unknown>):ReadOnlyScreenRequest|null{
+ const expected=readOnlyScreenRequest(request);
+ if(!expected||expected.toolId!==toolId||Object.keys(input).length!==Object.keys(expected.input).length)
+  return null;
+ return Object.entries(expected.input).every(([key,value])=>
+  Object.prototype.hasOwnProperty.call(input,key)&&input[key]===value)?expected:null;
+}
 /**
  * Register only in an owner-visible app. Calls are blocked until an explicit,
  * in-memory metadata release exists; there is no general screen permission
@@ -29,6 +46,7 @@ export function createReadOnlyScreenTools(
 ):Tool[]{
  const observe:Tool={
   id:'screen.observe',description:'Read a short-lived, owner-released icon snapshot; no Android action.',
+  inputSchema:{type:'object',properties:{question:{type:'string',minLength:3,maxLength:100}},required:['question'],additionalProperties:false},
   capabilities:[],risk:'low',hasExternalSideEffect:false,
   validateInput:(input:unknown):input is ToolInput=>
    exact(input,'question')&&permittedQuestion(input.question as string),
@@ -42,6 +60,7 @@ export function createReadOnlyScreenTools(
  };
  const suggest:Tool={
   id:'screen.suggest_navigation',description:'Suggest an owner-confirmed non-executable menu path.',
+  inputSchema:{type:'object',properties:{request:{type:'string',minLength:3,maxLength:100}},required:['request'],additionalProperties:false},
   capabilities:[],risk:'low',hasExternalSideEffect:false,
   validateInput:(input:unknown):input is ToolInput=>
    exact(input,'request')&&navigationTemplates.has((input.request as string).toLowerCase().trim()),
@@ -55,15 +74,29 @@ export function createReadOnlyScreenTools(
  };
  return [observe,suggest];
 }
-/** Deterministic owner-facing tool routing: the LLM cannot invent actions. */
+/** Screen assistance requires the configured model to select an exact registered read. */
 export function createScreenAwarePlanner(
- base:Planner,grant:Grant,resolve:Resolver,clock:()=>number=Date.now
+ base:Planner,grant:Grant,resolve:Resolver,clock:()=>number=Date.now,
+ modelSelectsTools=false
 ):Planner{
  return {next:async(request,observations,signal)=>{
-  const normalized=request.trim().toLowerCase().replace(/[?.!]+$/,'');
-  const plan=navigationTemplates.has(normalized);
-  const locate=permittedQuestion(request);
-  if(!plan&&!locate)return base.next(request,observations,signal);
+  const scope=readOnlyScreenRequest(request);
+  if(!scope)return base.next(request,observations,signal);
+  if(signal?.aborted)return {type:'clarify',question:'Screen assistance was cancelled.'};
+  if(!grant.read(clock()))return {type:'clarify',
+   question:'Open Nexa Tools, scan icons and explicitly release the short-lived icon metadata to the assistant.'};
+  if(!observations.length){
+   if(modelSelectsTools){
+    const decision=await base.next(request,observations,signal);
+    if(signal?.aborted)return {type:'clarify',question:'Screen assistance was cancelled.'};
+    if(decision.type==='clarify')return decision;
+    if(decision.type!=='tool'||!exactReadOnlyScreenTool(request,
+      decision.call.toolId,decision.call.input))
+     return {type:'clarify',question:'The model did not select the exact owner-released screen read. No screen data was returned.'};
+    return decision;
+   }
+   return {type:'clarify',question:'Connect a configured model so it can select the exact owner-released screen read. No screen data was returned.'};
+  }
   if(observations.length){
    const last=observations[observations.length-1];
    if(!['screen.observe','screen.suggest_navigation'].includes(last.call.toolId))
@@ -71,13 +104,10 @@ export function createScreenAwarePlanner(
    // Explicit owner release is rechecked BEFORE returning an observation.
    // Do not replay another question's result into this request or continue
    // after revocation/backgrounding/expiry.
-   const expectedTool=plan?'screen.suggest_navigation':'screen.observe';
-   const expectedInput=plan?{request:normalized}:{question:request};
    const current=grant.read(clock());
    const data=last.outcome.status==='success'?last.outcome.data:null;
    if(observations.length!==1 || !current ||
-      last.call.toolId!==expectedTool ||
-      JSON.stringify(last.call.input)!==JSON.stringify(expectedInput) ||
+      !exactReadOnlyScreenTool(request,last.call.toolId,last.call.input) ||
       !data || typeof data!=='object' || !('snapshotId' in data) ||
       data.snapshotId!==current.snapshotId)
     return {type:'clarify',question:'Screen consent expired or observation context changed. Scan and release the current screen again.'};
@@ -85,12 +115,6 @@ export function createScreenAwarePlanner(
     ?data.answer:'Screen observation was unavailable. No action was taken.';
    return {type:'done',response:message};
   }
-  if(!grant.read(clock()))return {type:'clarify',
-   question:'Open Nexa Tools, scan icons and explicitly release the short-lived icon metadata to the assistant.'};
-  return {type:'tool',call:{
-   callId:plan?'screen-guide-1':'screen-observe-1',
-   toolId:plan?'screen.suggest_navigation':'screen.observe',
-   input:plan?{request:normalized}:{question:request}
-  }};
+  return {type:'clarify',question:'Screen observation was not available. No action was taken.'};
  }};
 }

@@ -621,10 +621,10 @@ class NexaToolOverlayService : Service() {
         render()
     }
 
-    private fun sendLocal(raw: String) {
+    private fun sendOwnerRequest(raw: String) {
         if(raw.isBlank())return
         // New owner speech/text cancels prior pending UI goals and unconfirmed
-        // overlay device actions before routing task reviews or local tools.
+        // overlay device actions before routing task reviews or shared Chat.
         cancelBoundedScrollSearch()
         guidedNavigation.cancel()
         activeEvidenceToken=null
@@ -645,84 +645,7 @@ class NexaToolOverlayService : Service() {
             }
             return
         }
-        val query = raw.trim().take(150)
-        if (query.isEmpty()) return
-        val scrollRequest=NexaBoundedScrollSearch.parse(query)
-        if(scrollRequest!=null){
-            startBoundedScrollSearch(query)
-            return
-        }
-        val search=NexaPhoneVoiceTools.chromeSearchQuery(query)
-        if(search!=null) {
-            proposeOwnerDeviceAction("chrome_search:$search",
-                "Open Chrome Google search results for '$search'")
-            return
-        }
-        if(NexaPhoneVoiceTools.wantsNotificationShade(query)) {
-            proposeOwnerDeviceAction("open_notification_shade",
-                "Open Android notification shade without reading contents")
-            return
-        }
-        if(NexaPhoneVoiceTools.wantsGoBack(query)) {
-            proposeOwnerDeviceAction("go_back","Navigate Back once")
-            return
-        }
-        val relative=NexaMaestroRelativeTap.parse(query)
-        if(relative!=null) {
-            proposeOwnerDeviceAction(
-                "tap_relative:${relative.direction}|${relative.target}|${relative.anchor}",
-                "Tap the uniquely grounded ${relative.target} control "+
-                    "${relative.direction} ${relative.anchor}; no generic coordinate tap")
-            return
-        }
-        if(NexaMaestroRelativeTap.looksRelative(query)) {
-            section="tools"
-            note="Relative target/anchor is invalid, sensitive or ambiguous. No generic tap proposed."
-            render()
-            return
-        }
-        val requestedLabel=NexaPhoneVoiceTools.tapVisibleLabelIntent(query)
-        if(requestedLabel!=null) {
-            proposeOwnerDeviceAction("tap_visible_label:$requestedLabel",
-                "Tap one uniquely grounded visible control named '$requestedLabel'")
-            return
-        }
-        // Strict local intent grammar: inspection is read-only; scrolling only
-        // PREPARES a pending confirmation and never fires automatically.
-        when (query.lowercase(java.util.Locale.ROOT).trim().trimEnd('?','.','!')) {
-            "find input boxes", "find text fields", "inspect input boxes",
-            "list editable fields", "what input boxes are on screen" -> {
-                findSafeInputBoxes()
-                return
-            }
-            "inspect screen", "inspect screen icons", "find screen icons",
-            "what icons are on screen", "what icons are on my screen" -> {
-                section = "tools"
-                inspectVisibleIcons()
-                return
-            }
-            "find search in menu", "open search from menu", "find search from menu",
-            "open settings from menu", "find settings in menu",
-            "find search", "open search", "open menu", "find menu",
-            "find settings", "open settings" -> {
-                startGuidedNavigation(query)
-                return
-            }
-            "scroll up", "scroll down", "scroll left", "scroll right" -> {
-                section = "tools"
-                proposeScroll(query.lowercase().removePrefix("scroll "))
-                return
-            }
-        }
-        val result = NexaOverlayCommands.handle(this,query).take(550)
-        history.addLast("YOU · $query")
-        history.addLast("NEXA LOCAL · $result")
-        while (history.size > 10) history.removeFirst()
-        note = "No cloud prompt or background AI action was executed"
-        if ((query.lowercase().contains("find") && result.startsWith("Launcher search started")) ||
-            result.startsWith("WhatsApp review opened"))
-            collapse()
-        else render()
+        sendSharedChat(raw.trim())
     }
 
     private fun stopVoice() {
@@ -1265,30 +1188,30 @@ class NexaToolOverlayService : Service() {
                             ))
                         }
                         addView(row(
-                            button("Battery") { sendLocal("battery") },
-                            button("Permissions") { sendLocal("device status") }
+                            button("Battery") { sendOwnerRequest("battery") },
+                            button("Permissions") { sendOwnerRequest("device status") }
                         ))
                         addView(button("Inspect 5 home apps (read-only)") {
                             // Works only when the owner's Android home launcher
                             // is visible behind the overlay.
-                            sendLocal("inspect five home apps")
+                            sendOwnerRequest("inspect five home apps")
                         })
                         addView(row(
-                            button("Check GitHub") { sendLocal("check github") },
-                            button("Find GitHub") { sendLocal("find my github app") }
+                            button("Check GitHub") { sendOwnerRequest("check github") },
+                            button("Find GitHub") { sendOwnerRequest("find my github app") }
                         ))
                         addView(row(
-                            button("Open Brave") { sendLocal("open brave") },
-                            button("Open WhatsApp") { sendLocal("open whatsapp") }
+                            button("Open Brave") { sendOwnerRequest("open brave") },
+                            button("Open WhatsApp") { sendOwnerRequest("open whatsapp") }
                         ))
-                        addView(button("Open GitHub") { sendLocal("open github") })
+                        addView(button("Open GitHub") { sendOwnerRequest("open github") })
                         addView(row(
-                            button("Launcher status") { sendLocal("launcher status") },
+                            button("Launcher status") { sendOwnerRequest("launcher status") },
                             button("Full Tools") { openTab("tools") }
                         ))
                         addView(row(
-                            button("App permissions") { sendLocal("open app settings") },
-                            button("Battery settings") { sendLocal("background settings") }
+                            button("App permissions") { sendOwnerRequest("open app settings") },
+                            button("Battery settings") { sendOwnerRequest("background settings") }
                         ))
                         addView(button("Find visible input boxes") { findSafeInputBoxes() })
                         addView(text("Owner-guided navigation: one approved tap at each step.",11f,true))

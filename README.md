@@ -41,7 +41,7 @@ a Web demo. Linux, macOS and Windows desktop clients remain future milestones.
   arbitrary coordinates and all model-triggered clicks remain disallowed.
   Separate voice icon inspection requires visible owner approval.
   Source work still requires Android compilation and real-device acceptance.
-- **In-app AI Configuration**: choose OpenAI, Gemini, Groq or OpenRouter,
+- **In-app AI Configuration**: choose OpenAI, Gemini, Groq, OpenRouter or Sarvam,
   select model, enter a masked API key, test the connection and save encrypted
   settings on Android using Android Keystore. Direct BYOK AI chat works
   without a separate LangGraph backend. API provider costs may apply.
@@ -107,10 +107,19 @@ npm run android # Requires Android SDK/ADB
 The generated Web output and simulated demo do not imply the Android native
 bridge has run on an actual phone.
 
-## Optional LangGraph planning service
+## Agent tool selection and optional LangGraph service
 
-The Android UI uses its **local deterministic planner by default**.
-To opt in to a remote LLM planner:
+When an owner configures a BYOK provider, Nexa sends that provider the schemas
+for the registered tools enabled for the current turn and accepts its native
+function calls. The bounded `AgentHarness` returns each tool result to the
+model for the next decision. Android independently validates the exact
+request, tool schema and capability grant; one-time approval and the durable
+action journal remain required for protected actions. When no provider or ACA
+agent is configured, Chat does not substitute a phrase-matching demo planner
+or execute a device tool.
+
+The optional LangGraph planning service is a separate remote model path. To
+opt in:
 
 1. Provision a trusted Node server, or run the service on your own machine.
 2. Generate a random 32+-character access token and put it only in the server
@@ -123,17 +132,18 @@ To opt in to a remote LLM planner:
 5. In the **native Android app**, expand **Agent backend**, enter your HTTPS
    base URL and session bearer token, then explicitly enable the connection.
 
-A mobile client never receives the model API key. The server supports only
-the currently allowlisted planning tool IDs. It does not have access to the
-device, does not execute actions, and does not automatically run in the
-background. It receives user commands and minimized tool outcomes only when
-the user enables it. The mobile access token is held in memory for the
-current app session and cleared when disconnected.
+In remote LangGraph mode, the model API key stays on the server; the mobile
+session token is held in memory and cleared when disconnected. The planner
+supports only its configured allowlisted tool IDs, receives user requests and
+minimized outcomes only when enabled, and neither executes Android actions
+nor runs tasks in the background. In BYOK mode, Nexa stores the owner's
+provider key encrypted on Android and calls the configured provider directly.
 
-**Important:** A backend planner can request a tool, but the native executor
-may reject it if the app-launch grant is off or the tool is invalid. Any
-action beyond camera/app launching is unavailable and must not be claimed
-to have executed.
+Each mode uses only tools registered for that path. Provider function-call
+support varies by model; if a selected model cannot return a supported tool
+call, Nexa asks for setup or clarification. Android remains the final
+authority for current permissions, owner review, screen consent and one-time
+action claims, regardless of what a model requests.
 
 ## Security / release readiness
 

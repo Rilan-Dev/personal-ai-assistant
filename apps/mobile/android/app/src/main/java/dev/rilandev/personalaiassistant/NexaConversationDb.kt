@@ -18,7 +18,9 @@ import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.UUID
+import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -26,7 +28,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** Private device-local custom.db with Android Keystore-encrypted transcript bodies. */
 internal class NexaConversationDb(context: Context, databaseName: String = "custom.db") : SQLiteOpenHelper(
-    context.applicationContext, databaseName, null, 3
+    context.applicationContext, databaseName, null, 6
 ) {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -46,6 +48,8 @@ internal class NexaConversationDb(context: Context, databaseName: String = "cust
         createTaskTables(db)
         createUiActionClaimTable(db)
         createAgentTaskTables(db)
+        createChatSessionTable(db)
+        createConversationContextSummaryTable(db)
     }
     private fun createTaskTables(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE IF NOT EXISTS voice_task_checkpoints (
@@ -139,17 +143,65 @@ internal class NexaConversationDb(context: Context, databaseName: String = "cust
         )""")
         db.execSQL("CREATE INDEX IF NOT EXISTS agent_observations_idx ON agent_observations(step_id,observed_at)")
     }
+    private fun createChatSessionTable(db:SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS conversation_session_state (
+            state_key TEXT PRIMARY KEY NOT NULL,
+            session_id TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        )""")
+    }
+    private fun createConversationContextSummaryTable(db:SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS conversation_context_summaries (
+            session_id TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            source_first_entry_id INTEGER NOT NULL DEFAULT 0,
+            source_through_entry_id INTEGER NOT NULL DEFAULT 0,
+            source_message_count INTEGER NOT NULL DEFAULT 0,
+            source_digest TEXT NOT NULL,
+            summary_cipher BLOB NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('active','stale')),
+            version INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY(session_id,provider)
+        )""")
+        db.execSQL("DROP TRIGGER IF EXISTS conversation_summary_stale_update")
+        db.execSQL("""CREATE TRIGGER conversation_summary_stale_update
+            AFTER UPDATE OF id,session_id,provider,channel,role,body ON conversation_entries
+            BEGIN
+              UPDATE conversation_context_summaries SET status='stale',version=version+1,
+                updated_at=CAST(strftime('%s','now') AS INTEGER)*1000
+              WHERE status='active' AND (
+                (session_id=OLD.session_id AND provider=OLD.provider AND OLD.channel='chat'
+                 AND OLD.role IN ('user','assistant') AND OLD.id<=source_through_entry_id) OR
+                (session_id=NEW.session_id AND provider=NEW.provider AND NEW.channel='chat'
+                 AND NEW.role IN ('user','assistant') AND NEW.id<=source_through_entry_id));
+            END""")
+        db.execSQL("DROP TRIGGER IF EXISTS conversation_summary_stale_delete")
+        db.execSQL("""CREATE TRIGGER conversation_summary_stale_delete
+            AFTER DELETE ON conversation_entries
+            BEGIN
+              UPDATE conversation_context_summaries SET status='stale',version=version+1,
+                updated_at=CAST(strftime('%s','now') AS INTEGER)*1000
+              WHERE status='active' AND session_id=OLD.session_id AND provider=OLD.provider
+                AND OLD.channel='chat' AND OLD.role IN ('user','assistant')
+                AND OLD.id<=source_through_entry_id;
+            END""")
+    }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion !in 1..2 || newVersion != 3)
+        if (oldVersion !in 1..5 || newVersion != 6)
             throw IllegalStateException("Unsupported conversation database migration")
         if (oldVersion <= 1) createTaskTables(db) // Keep v1 conversations/keys.
         if (oldVersion <= 2) {
             createUiActionClaimTable(db)
             createAgentTaskTables(db) // New v3 structures only; no legacy rows altered.
         }
+        if (oldVersion <= 3) createChatSessionTable(db)
+        if (oldVersion <= 4) createConversationContextSummaryTable(db)
+        if (oldVersion == 5) createConversationContextSummaryTable(db)
     }
     companion object {
         private val lock=Any()
+        private val LOCAL_SUMMARY_SECRET=Regex("""(?i)(?:\b(?:api[_ -]?key|password|passwd|client[_ -]?secret|access[_ -]?token|refresh[_ -]?token)\s*[:=]\s*[^\s,;]+|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\bsk-[A-Za-z0-9]{20,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)""")
         private const val KEY_ALIAS="NEXA_Conversation_v1"
         private fun key():SecretKey {
             val store=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -488,6 +540,32 @@ internal class NexaConversationDb(context: Context, databaseName: String = "cust
                 // Storage errors must never terminate live microphone/model streaming.
             }
         }
+        fun activeChatSession(context:Context):String = synchronized(lock) {
+            val helper=NexaConversationDb(context)
+            try {
+                val db=helper.writableDatabase
+                val current=db.rawQuery(
+                    "SELECT session_id FROM conversation_session_state WHERE state_key='active_chat'",
+                    null
+                ).use { cursor->if(cursor.moveToFirst())cursor.getString(0) else null }
+                if(current!=null&&current.matches(Regex("[A-Za-z0-9_-]{1,100}")))return@synchronized current
+                val created="chat-"+UUID.randomUUID().toString()
+                db.execSQL("INSERT OR REPLACE INTO conversation_session_state(state_key,session_id,updated_at) VALUES('active_chat',?,?)",
+                    arrayOf<Any>(created,System.currentTimeMillis()))
+                created
+            } finally {helper.close()}
+        }
+        fun startNewChatSession(context:Context):String = synchronized(lock) {
+            val created="chat-"+UUID.randomUUID().toString()
+            val helper=NexaConversationDb(context)
+            try {
+                helper.writableDatabase.execSQL(
+                    "INSERT OR REPLACE INTO conversation_session_state(state_key,session_id,updated_at) VALUES('active_chat',?,?)",
+                    arrayOf<Any>(created,System.currentTimeMillis())
+                )
+                created
+            } finally {helper.close()}
+        }
         /** Encrypted durable checkpoint. Write before any dependent native action.
          * Only the owner-created task and verified observations are persisted.
          */
@@ -621,6 +699,393 @@ internal class NexaConversationDb(context: Context, databaseName: String = "cust
             for(i in rows.length()-1 downTo 0) chronological.put(rows.getJSONObject(i))
             chronological
         }
+        /** Return only a small, active-chat transcript window to the foreground
+         * local planner. Other sessions, voice turns, tool rows and task data
+         * never cross this bridge. A resumed turn can exclude its prior
+         * unfinished request and all following status messages.
+         */
+        fun chatContext(context:Context,session:String,provider:String,
+                        excludeLatestRequest:String,limit:Int):JSONArray {
+            if(!session.matches(Regex("[A-Za-z0-9_-]{1,100}")) ||
+                provider.length>45 || provider.any{!it.isLetterOrDigit()&&it !in "._-"} ||
+                excludeLatestRequest.length>2000)return JSONArray()
+            return synchronized(lock) {
+                val entries=ArrayList<Pair<String,String>>()
+                val helper=NexaConversationDb(context)
+                try {
+                    helper.readableDatabase.rawQuery(
+                        "SELECT role,body FROM conversation_entries WHERE session_id=? "+
+                            "AND (?='' OR provider=?) "+
+                            "AND channel='chat' AND role IN ('user','assistant') "+
+                            "ORDER BY id DESC LIMIT ?",
+                        arrayOf(session,provider,provider,limit.coerceIn(1,32).toString())
+                    ).use { cursor ->
+                        while(cursor.moveToNext()) {
+                            val text=try { decrypt(cursor.getBlob(1)) }
+                                catch (_:Exception) { continue }
+                            if(text.isNotBlank())entries.add(cursor.getString(0) to text)
+                        }
+                    }
+                } finally { helper.close() }
+                entries.reverse()
+                if(excludeLatestRequest.isNotBlank()) {
+                    val pending=entries.indexOfLast { it.first=="user" && it.second==excludeLatestRequest }
+                    if(pending>=0)entries.subList(pending,entries.size).clear()
+                }
+                val selected=entries.takeLast(8)
+                val result=JSONArray()
+                var remaining=3600
+                for((role,raw) in selected) {
+                    if(remaining<=0)break
+                    val text=raw.take(minOf(900,remaining))
+                    if(text.isBlank())continue
+                    result.put(JSONObject().put("role",role).put("text",text))
+                    remaining-=text.length
+                }
+                result
+            }
+        }
+        /**
+         * Bounded local BYOK context plus one source page for background
+         * compaction. Transcript and summary ciphertext stay in SQLite; only
+         * the bounded rows and an authenticated-decrypted summary cross RN.
+         */
+        fun conversationContextBundle(context:Context,session:String,provider:String,
+                                      excludeLatestRequest:String):JSONObject {
+            val empty=JSONObject().put("recent",JSONArray()).put("summary",JSONObject.NULL)
+                .put("summaryVersion",0).put("summaryStatus","none")
+                .put("summaryThroughId","0").put("summaryFirstId","0")
+                .put("summarySourceCount",0).put("summaryDigest",summaryDigestRoot())
+                .put("sourceMessages",JSONArray()).put("scanThroughId","0")
+                .put("hasMoreSources",false)
+            if(!validChatSummaryScope(session,provider)||excludeLatestRequest.length>2000)return empty
+            return try { synchronized(lock) {
+                val helper=NexaConversationDb(context)
+                try {
+                    val db=helper.writableDatabase
+                    data class Entry(val id:Long,val role:String,val body:ByteArray,val text:String?)
+                    val entries=ArrayList<Entry>()
+                    db.rawQuery("SELECT id,role,body FROM conversation_entries WHERE session_id=? AND provider=? "+
+                        "AND channel='chat' AND role IN ('user','assistant') ORDER BY id DESC LIMIT 256",
+                        arrayOf(session,provider)).use { cursor ->
+                        while(cursor.moveToNext()) {
+                            val body=cursor.getBlob(2)
+                            val text=try {decrypt(body)} catch (_:Exception) {null}
+                            entries.add(Entry(cursor.getLong(0),cursor.getString(1),body,text))
+                        }
+                    }
+                    val pendingId=if(excludeLatestRequest.isBlank())null else
+                        entries.firstOrNull{it.role=="user"&&it.text==excludeLatestRequest}?.id
+                    if(excludeLatestRequest.isNotBlank()&&pendingId==null)return@synchronized empty
+                    val prior=entries.filter{it.text!=null&&(pendingId==null||it.id<pendingId)}
+                    val recentRows=prior.take(8)
+                    val recent=JSONArray()
+                    for(entry in recentRows.asReversed())recent.put(JSONObject()
+                        .put("id",entry.id.toString()).put("role",entry.role).put("text",entry.text))
+                    val cutoffId=if(prior.size>8)recentRows.lastOrNull()?.id?:0L else 0L
+
+                    var status="none";var version=0;var throughId=0L;var firstId=0L
+                    var sourceCount=0;var digest=summaryDigestRoot();var summaryText:String?=null
+                    val old=db.rawQuery("SELECT source_first_entry_id,source_through_entry_id,"+
+                        "source_message_count,source_digest,summary_cipher,status,version "+
+                        "FROM conversation_context_summaries WHERE session_id=? AND provider=?",
+                        arrayOf(session,provider)).use { cursor ->
+                        if(cursor.moveToFirst()) {
+                            firstId=cursor.getLong(0);throughId=cursor.getLong(1)
+                            sourceCount=cursor.getInt(2);digest=cursor.getString(3)
+                            status=cursor.getString(5);version=cursor.getInt(6)
+                            if(status=="active") {
+                                summaryText=try {decrypt(cursor.getBlob(4))}
+                                    catch (_:Exception) {null}
+                                val validSummary=try{summaryText?.let{JSONObject(it).optInt("version")==1}==true}
+                                    catch(_:Exception){false}
+                                if(summaryText==null||summaryText!!.length>12_000||!validSummary) {
+                                    db.execSQL("UPDATE conversation_context_summaries SET status='stale',version=version+1,updated_at=? "+
+                                        "WHERE session_id=? AND provider=? AND status='active'",
+                                        arrayOf<Any>(System.currentTimeMillis(),session,provider))
+                                    status="stale";version+=1;summaryText=null
+                                }
+                            }
+                            true
+                        } else false
+                    }
+                    if(!old){status="none";version=0;throughId=0;firstId=0;sourceCount=0
+                        digest=summaryDigestRoot();summaryText=null}
+                    // A restored old request must never receive a summary that
+                    // includes transcript rows created after that request.
+                    val usableSummary=summaryText?.takeIf{status=="active"&&cutoffId>0&&throughId<cutoffId}
+                    val baseThrough=if(status=="active")throughId else 0L
+                    val sources=JSONArray();var scanThrough=baseThrough
+                    if(cutoffId>baseThrough) {
+                        db.rawQuery("SELECT id,role,body FROM conversation_entries WHERE session_id=? AND provider=? "+
+                            "AND channel='chat' AND role IN ('user','assistant') AND id>? AND id<? "+
+                            "ORDER BY id ASC LIMIT 64",arrayOf(session,provider,baseThrough.toString(),cutoffId.toString())).use { cursor ->
+                            var validCount=0
+                            while(cursor.moveToNext()) {
+                                val id=cursor.getLong(0);val role=cursor.getString(1);val body=cursor.getBlob(2)
+                                scanThrough=id
+                                val text=try {decrypt(body)} catch (_:Exception) {null}
+                                if(!text.isNullOrBlank()&&!LOCAL_SUMMARY_SECRET.containsMatchIn(text)&&validCount<16) {
+                                    sources.put(JSONObject().put("id",id.toString()).put("role",role).put("text",text.take(1600)))
+                                    validCount++
+                                }
+                                if(validCount>=16)break
+                            }
+                        }
+                    }
+                    val hasMore=if(cutoffId>scanThrough)db.rawQuery(
+                        "SELECT 1 FROM conversation_entries WHERE session_id=? AND provider=? AND channel='chat' "+
+                            "AND role IN ('user','assistant') AND id>? AND id<? LIMIT 1",
+                        arrayOf(session,provider,scanThrough.toString(),cutoffId.toString())
+                    ).use{it.moveToFirst()} else false
+                    val summaryValue:Any=usableSummary?:JSONObject.NULL
+                    JSONObject().put("recent",recent).put("summary",summaryValue)
+                        .put("summaryVersion",version).put("summaryStatus",status)
+                        .put("summaryThroughId",throughId.toString()).put("summaryFirstId",firstId.toString())
+                        .put("summarySourceCount",sourceCount).put("summaryDigest",digest)
+                        .put("sourceMessages",sources).put("scanThroughId",scanThrough.toString())
+                        .put("hasMoreSources",hasMore)
+                } finally {helper.close()}
+            }} catch (_:Exception) {empty}
+        }
+
+        /** Compare-and-swap one encrypted source page into the continuity summary. */
+        fun saveConversationContextSummary(context:Context,session:String,provider:String,
+            expectedVersion:Int,expectedStatus:String,expectedThroughId:String,
+            scanThroughId:String,summaryJson:String):Boolean {
+            if(!validChatSummaryScope(session,provider)||expectedVersion !in 0..1_000_000||
+                expectedStatus !in setOf("none","active","stale")||summaryJson.length !in 1..10_000)
+                return false
+            val expectedThrough=expectedThroughId.toLongOrNull()?:return false
+            val scanThrough=scanThroughId.toLongOrNull()?:return false
+            if(expectedThrough<0||scanThrough<=0)return false
+            val summary=try{JSONObject(summaryJson)}catch(_:Exception){return false}
+            if(summary.optInt("version")!=1)return false
+            val items=summary.optJSONArray("entries")?:return false
+            if(items.length()>36)return false
+            val citations=LinkedHashSet<Long>()
+            val unsafe=Regex("(?i)(\\b(?:api[_ -]?key|password|passwd|client[_ -]?secret|access[_ -]?token|refresh[_ -]?token)\\s*[:=]\\s*[^\\s,;]+|\\bBearer\\s+[A-Za-z0-9._~+/-]{16,}|\\bsk-[A-Za-z0-9]{20,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)")
+            for(i in 0 until items.length()) {
+                val item=items.optJSONObject(i)?:return false
+                if(item.optString("category") !in setOf("preference","project","decision","open_question","historical"))return false
+                val text=item.optString("text")
+                if(text.isBlank()||text.length>600||unsafe.containsMatchIn(text))return false
+                val ids=item.optJSONArray("sourceMessageIds")?:return false
+                if(ids.length() !in 1..4)return false
+                for(j in 0 until ids.length()) {
+                    val raw=ids.optString(j)
+                    val id=raw.toLongOrNull()?:return false
+                    if(id<=0||id>scanThrough) return false
+                    citations.add(id)
+                }
+            }
+            val encrypted=try{encrypt(summary.toString())}catch(_:Exception){return false}
+            return try{synchronized(lock){
+                val helper=NexaConversationDb(context)
+                try {
+                    val db=helper.writableDatabase
+                    db.beginTransaction()
+                    try {
+                        data class State(val first:Long,val through:Long,val count:Int,
+                                         val digest:String,val status:String,val version:Int,
+                                         val summaryCipher:ByteArray)
+                        val old=db.rawQuery("SELECT source_first_entry_id,source_through_entry_id,"+
+                            "source_message_count,source_digest,status,version,summary_cipher "+
+                            "FROM conversation_context_summaries WHERE session_id=? AND provider=?",
+                            arrayOf(session,provider)).use{cursor->if(cursor.moveToFirst())State(
+                                cursor.getLong(0),cursor.getLong(1),cursor.getInt(2),cursor.getString(3),
+                                cursor.getString(4),cursor.getInt(5),cursor.getBlob(6))else null}
+                        if(old==null) {
+                            if(expectedVersion!=0||expectedStatus!="none"||expectedThrough!=0L)return@synchronized false
+                        } else if(old.version!=expectedVersion||old.status!=expectedStatus||
+                            old.through!=expectedThrough)return@synchronized false
+                        val resetting=expectedStatus=="stale"
+                        val baseThrough=if(resetting)0L else old?.through?:0L
+                        val baseFirst=if(resetting)0L else old?.first?:0L
+                        val baseCount=if(resetting)0 else old?.count?:0
+                        var chained=if(resetting||old==null)summaryDigestRoot() else old.digest
+                        var first=baseFirst;var count=baseCount;var lastSeen=baseThrough
+                        val addedIds=LinkedHashSet<Long>()
+                        val modelVisibleSourceIds=LinkedHashSet<Long>()
+                        db.rawQuery("SELECT id,role,body FROM conversation_entries WHERE session_id=? AND provider=? "+
+                            "AND channel='chat' AND role IN ('user','assistant') AND id>? AND id<=? ORDER BY id ASC",
+                            arrayOf(session,provider,baseThrough.toString(),scanThrough.toString())).use{cursor->
+                            while(cursor.moveToNext()) {
+                                val id=cursor.getLong(0);val role=cursor.getString(1);val body=cursor.getBlob(2)
+                                chained=summaryDigestNext(chained,id,role,body)
+                                if(first==0L)first=id
+                                count++;lastSeen=id;addedIds.add(id)
+                                val text=try{decrypt(body)}catch(_:Exception){null}
+                                if(modelVisibleSourceIds.size<16&&!text.isNullOrBlank()&&
+                                    !LOCAL_SUMMARY_SECRET.containsMatchIn(text))modelVisibleSourceIds.add(id)
+                            }
+                        }
+                        if(lastSeen!=scanThrough||addedIds.isEmpty())return@synchronized false
+                        val priorCitationIds=LinkedHashSet<Long>()
+                        if(!resetting&&old!=null) {
+                            val previous=try{JSONObject(decrypt(old.summaryCipher))}catch(_:Exception){return@synchronized false}
+                            val previousItems=previous.optJSONArray("entries")?:return@synchronized false
+                            for(i in 0 until previousItems.length()) {
+                                val refs=previousItems.optJSONObject(i)?.optJSONArray("sourceMessageIds")?:continue
+                                for(j in 0 until refs.length())refs.optString(j).toLongOrNull()?.let{priorCitationIds.add(it)}
+                            }
+                        }
+                        val allowed=priorCitationIds+modelVisibleSourceIds
+                        if(citations.any{it !in allowed})return@synchronized false
+                        db.rawQuery("SELECT id FROM conversation_entries WHERE session_id=? AND provider=? "+
+                            "AND channel='chat' AND role IN ('user','assistant') AND id<=? ORDER BY id ASC LIMIT 1",
+                            arrayOf(session,provider,scanThrough.toString())).use{cursor->
+                            if(cursor.moveToFirst()&&first!=cursor.getLong(0)) {
+                                if(baseFirst==0L)first=cursor.getLong(0)
+                            }
+                        }
+                        val nextVersion=(old?.version?:0)+1
+                        val now=System.currentTimeMillis()
+                        db.compileStatement("INSERT OR REPLACE INTO conversation_context_summaries("+
+                            "session_id,provider,source_first_entry_id,source_through_entry_id,"+
+                            "source_message_count,source_digest,summary_cipher,status,version,updated_at) "+
+                            "VALUES(?,?,?,?,?,?,?,'active',?,?)").use{statement->
+                            statement.bindString(1,session);statement.bindString(2,provider)
+                            statement.bindLong(3,first);statement.bindLong(4,scanThrough)
+                            statement.bindLong(5,count.toLong());statement.bindString(6,chained)
+                            statement.bindBlob(7,encrypted);statement.bindLong(8,nextVersion.toLong())
+                            statement.bindLong(9,now)
+                            check(statement.executeInsert()!=-1L)
+                        }
+                        db.setTransactionSuccessful();true
+                    }finally{db.endTransaction()}
+                }finally{helper.close()}
+            }}catch(_:Exception){false}
+        }
+
+        private fun validChatSummaryScope(session:String,provider:String)=
+            session.matches(Regex("[A-Za-z0-9_-]{1,100}"))&&provider.isNotBlank()&&provider.length<=45&&
+                provider.all{it.isLetterOrDigit()||it in "._-"}
+        private fun summaryDigestRoot():String=summaryHex(MessageDigest.getInstance("SHA-256")
+            .digest("Nexa-local-chat-summary-v1".toByteArray(StandardCharsets.UTF_8)))
+        private fun summaryDigestNext(previous:String,id:Long,role:String,body:ByteArray):String {
+            val digest=MessageDigest.getInstance("SHA-256")
+            digest.update(previous.toByteArray(StandardCharsets.US_ASCII));digest.update(0.toByte())
+            digest.update(id.toString().toByteArray(StandardCharsets.US_ASCII));digest.update(0.toByte())
+            digest.update(role.toByteArray(StandardCharsets.US_ASCII));digest.update(0.toByte())
+            digest.update(body)
+            return summaryHex(digest.digest())
+        }
+        private fun summaryHex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it)}
+        /** Return true only when this provider-scoped chat has messages beyond
+         * the normal eight-message prompt window. A resumed request is treated
+         * as the boundary, and later assistant/status rows are excluded.
+         */
+        fun hasEarlierChatContext(context:Context,session:String,provider:String,
+                                  excludeLatestRequest:String):Boolean {
+            if(!session.matches(Regex("[A-Za-z0-9_-]{1,100}")) ||
+                provider.isBlank() || provider.length>45 ||
+                provider.any{!it.isLetterOrDigit()&&it !in "._-"} ||
+                excludeLatestRequest.length>2000)return false
+            return try { synchronized(lock) {
+                val entries=ArrayList<Pair<String,String>>()
+                val helper=NexaConversationDb(context)
+                try {
+                    helper.readableDatabase.rawQuery(
+                        "SELECT role,body FROM conversation_entries WHERE session_id=? AND provider=? "+
+                            "AND channel='chat' AND role IN ('user','assistant') "+
+                            "ORDER BY id DESC LIMIT 64",
+                        arrayOf(session,provider)
+                    ).use { cursor ->
+                        while(cursor.moveToNext()) {
+                            val text=try { decrypt(cursor.getBlob(1)) }
+                                catch (_:Exception) { continue }
+                            if(text.isNotBlank())entries.add(cursor.getString(0) to text)
+                        }
+                    }
+                } finally { helper.close() }
+                val boundary=if(excludeLatestRequest.isBlank())-1 else
+                    entries.indexOfFirst { it.first=="user" && it.second==excludeLatestRequest }
+                if(excludeLatestRequest.isNotBlank()&&boundary<0)return@synchronized false
+                val prior=if(boundary>=0)entries.drop(boundary+1) else entries
+                if(prior.size>8)return@synchronized true
+                var remaining=3600
+                for((_,text) in prior.take(8).asReversed()){
+                    if(remaining<=0)return@synchronized true
+                    val included=minOf(900,remaining)
+                    if(text.length>included)return@synchronized true
+                    remaining-=included
+                }
+                false
+            }} catch (_:Exception) {false}
+        }
+        /** Search bounded encrypted local transcript rows for same-chat,
+         * same-provider context older than the current request. Only matching
+         * user/assistant text crosses the native bridge; it remains untrusted.
+         */
+        fun searchEarlierChatContext(context:Context,session:String,provider:String,
+                                     currentRequest:String,query:String,limit:Int):JSONArray {
+            val empty=JSONArray()
+            if(!session.matches(Regex("[A-Za-z0-9_-]{1,100}")) ||
+                provider.isBlank() || provider.length>45 ||
+                provider.any{!it.isLetterOrDigit()&&it !in "._-"} ||
+                currentRequest.isBlank() || currentRequest.length>2000 ||
+                query.trim().length<2 || query.length>300 || limit !in 1..5)return empty
+            val stopWords=setOf("a","an","and","are","about","did","do","for","from",
+                "how","i","in","is","it","me","my","of","on","or","please",
+                "say","said","tell","that","the","to","was","we","what","when",
+                "where","which","who","why","with","you","your")
+            val terms=query.lowercase(Locale.ROOT)
+                .split(Regex("[^\\p{L}\\p{N}]+"))
+                .filter{it.length>=2&&it !in stopWords}.distinct().take(8)
+            if(terms.isEmpty())return empty
+            val currentTerms=currentRequest.lowercase(Locale.ROOT)
+                .split(Regex("[^\\p{L}\\p{N}]+"))
+                .filter{it.length>=2&&it !in stopWords}.toSet()
+            if(terms.none{it in currentTerms})return empty
+            val secretAssignment=Regex("""(?i)\b(?:password|passcode|pin|otp|one[- ]time code|verification code|api key|secret|access token|refresh token|private key)\b.{0,24}(?:is|:|=)\s*\S+""")
+            val credentialToken=Regex("""(?i)\b(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{30,})\b""")
+            fun hasCredentialLikeMaterial(text:String)=
+                secretAssignment.containsMatchIn(text)||credentialToken.containsMatchIn(text)
+            data class Entry(val id:Long,val role:String,val text:String)
+            return try { synchronized(lock) {
+                val entries=ArrayList<Entry>()
+                val helper=NexaConversationDb(context)
+                try {
+                    helper.readableDatabase.rawQuery(
+                        "SELECT id,role,body FROM conversation_entries WHERE session_id=? AND provider=? "+
+                            "AND channel='chat' AND role IN ('user','assistant') "+
+                            "ORDER BY id DESC LIMIT 501",
+                        arrayOf(session,provider)
+                    ).use { cursor ->
+                        while(cursor.moveToNext()) {
+                            val text=try { decrypt(cursor.getBlob(2)) }
+                                catch (_:Exception) { continue }
+                            if(text.isNotBlank())entries.add(Entry(cursor.getLong(0),cursor.getString(1),text))
+                        }
+                    }
+                } finally { helper.close() }
+                val boundary=entries.indexOfFirst { it.role=="user"&&it.text==currentRequest }
+                if(boundary<0)return@synchronized empty
+                val matches=entries.drop(boundary+1).take(500).mapNotNull { entry ->
+                    if(hasCredentialLikeMaterial(entry.text))return@mapNotNull null
+                    val normalized=entry.text.lowercase(Locale.ROOT)
+                        .split(Regex("[^\\p{L}\\p{N}]+"))
+                        .filter{it.isNotBlank()}.toSet()
+                    val score=terms.count{it in normalized}
+                    if(score==0)null else {
+                        val phraseBonus=if(terms.size>1&&terms.all{it in normalized})4 else 0
+                        Triple(entry,score*10+phraseBonus,entry.id)
+                    }
+                }.sortedWith(compareByDescending<Triple<Entry,Int,Long>>{it.second}
+                    .thenByDescending{it.third}).take(limit)
+                var remaining=3600
+                val result=JSONArray()
+                for((entry,_,_) in matches){
+                    if(remaining<=0)break
+                    val text=entry.text.take(minOf(900,remaining))
+                    if(text.isBlank())continue
+                    result.put(JSONObject().put("role",entry.role).put("text",text))
+                    remaining-=text.length
+                }
+                result
+            }} catch (_:Exception) {empty}
+        }
         fun export(context:Context):String =
             JSONObject().put("schemaVersion",3).put("source","Nexa custom.db")
                 .put("exportedAt",System.currentTimeMillis())
@@ -641,6 +1106,50 @@ class NexaConversationModule(private val reactContext:ReactApplicationContext):
     @ReactMethod fun recentEntries(limit:Int,promise:Promise) {
         try { promise.resolve(NexaConversationDb.history(reactContext,limit.coerceIn(1,200)).toString()) }
         catch (_:Exception) { promise.reject("HISTORY_READ","Cannot read local conversation history") }
+    }
+    @ReactMethod fun recentChatContext(session:String,provider:String,
+                                       excludeLatestRequest:String,limit:Int,promise:Promise) {
+        try {
+            promise.resolve(NexaConversationDb.chatContext(
+                reactContext,session,provider,excludeLatestRequest,limit.coerceIn(1,32)
+            ).toString())
+        } catch (_:Exception) {
+            promise.reject("CHAT_CONTEXT_READ","Cannot read active chat context")
+        }
+    }
+    @ReactMethod fun conversationContextBundle(session:String,provider:String,
+        excludeLatestRequest:String,promise:Promise) {
+        try {promise.resolve(NexaConversationDb.conversationContextBundle(
+            reactContext,session,provider,excludeLatestRequest).toString())}
+        catch (_:Exception) {promise.reject("CHAT_CONTEXT_BUNDLE","Cannot read encrypted chat context")}
+    }
+    @ReactMethod fun saveConversationContextSummary(session:String,provider:String,
+        expectedVersion:Int,expectedStatus:String,expectedThroughId:String,
+        scanThroughId:String,summaryJson:String,promise:Promise) {
+        try {promise.resolve(NexaConversationDb.saveConversationContextSummary(
+            reactContext,session,provider,expectedVersion,expectedStatus,expectedThroughId,
+            scanThroughId,summaryJson))}
+        catch (_:Exception) {promise.reject("CHAT_SUMMARY_WRITE","Cannot save encrypted chat summary")}
+    }
+    @ReactMethod fun hasEarlierChatContext(session:String,provider:String,
+                                          excludeLatestRequest:String,promise:Promise) {
+        try { promise.resolve(NexaConversationDb.hasEarlierChatContext(
+            reactContext,session,provider,excludeLatestRequest)) }
+        catch (_:Exception) { promise.resolve(false) }
+    }
+    @ReactMethod fun searchEarlierChatContext(session:String,provider:String,
+        currentRequest:String,query:String,limit:Int,promise:Promise) {
+        try { promise.resolve(NexaConversationDb.searchEarlierChatContext(
+            reactContext,session,provider,currentRequest,query,limit).toString()) }
+        catch (_:Exception) { promise.reject("CHAT_HISTORY_SEARCH","Cannot search earlier local chat") }
+    }
+    @ReactMethod fun getActiveChatSession(promise:Promise) {
+        try { promise.resolve(NexaConversationDb.activeChatSession(reactContext)) }
+        catch (_:Exception) { promise.reject("CHAT_SESSION_READ","Cannot restore the active local chat") }
+    }
+    @ReactMethod fun beginNewChatSession(promise:Promise) {
+        try { promise.resolve(NexaConversationDb.startNewChatSession(reactContext)) }
+        catch (_:Exception) { promise.reject("CHAT_SESSION_WRITE","Cannot start a new local chat") }
     }
     @ReactMethod fun recentTasks(limit:Int,promise:Promise) {
         try { promise.resolve(NexaConversationDb.taskHistory(reactContext,limit.coerceIn(1,200)).toString()) }
@@ -710,122 +1219,6 @@ class NexaConversationModule(private val reactContext:ReactApplicationContext):
         }catch (_:Exception) {
             promise.reject("HANDOFF_DISCARD","Could not discard task review")
         }
-    }
-
-    /** Explicit foreground owner request, never a model-supplied tool call.
-     * The native coordinator persists a claim and evidence before reporting success.
-     */
-    @ReactMethod fun runOwnerDeviceRead(request:String,promise:Promise) {
-        if(reactContext.currentActivity?.hasWindowFocus()!=true) {
-            promise.reject("NOT_FOREGROUND","Open Nexa before requesting device information")
-            return
-        }
-        Thread({
-            val result=NexaTaskCoordinator.executeOwnerDeviceRead(reactContext,request,"chat")
-            promise.resolve(result)
-        },"nexa-task-owner-read").start()
-    }
-
-    /**
-     * Phase-2 read-only plan admission, never native execution. The task ID
-     * must already correspond to a native owner-created, foreground proposal.
-     * This does not create a device mandate or approve any future action.
-     */
-    @ReactMethod fun admitOwnerReadOnlyPlan(planJson:String,promise:Promise) {
-        if(reactContext.currentActivity?.hasWindowFocus()!=true) {
-            promise.reject("NOT_FOREGROUND","Open Nexa to review a proposed plan")
-            return
-        }
-        try {
-            promise.resolve(NexaTaskStore.admitOwnerReadOnlyPlan(reactContext,planJson))
-        } catch (_:Exception) {
-            promise.reject("PLAN_STORE","Could not store the read-only task plan")
-        }
-    }
-
-    /** One owner-requested battery/storage plan with ordered native evidence. */
-    @ReactMethod fun runOwnerReadOnlyPlan(request:String,promise:Promise) {
-        if(reactContext.currentActivity?.hasWindowFocus()!=true) {
-            promise.reject("NOT_FOREGROUND","Open Nexa before running a device plan")
-            return
-        }
-        Thread({
-            val answer=NexaTaskCoordinator.executeOwnerReadOnlyPlan(
-                reactContext,request,"chat")
-            promise.resolve(answer)
-        },"nexa-task-owner-plan").start()
-    }
-    /** The focused owner may prepare an exact battery/storage request as a
-     * review-only plan. The saved origin and revision are checked inside Kotlin.
-     * No mandate, approval, or device action is created by this method.
-     */
-    @ReactMethod fun prepareOwnerGoalReadPlan(taskId:String,expectedRevision:Int,
-                                               promise:Promise) {
-        if(reactContext.currentActivity?.hasWindowFocus()!=true) {
-            promise.reject("NOT_FOREGROUND","Open Nexa before preparing a native task plan")
-            return
-        }
-        Thread({
-            try {
-                promise.resolve(NexaTaskStore.prepareOwnerGoalReadPlan(
-                    reactContext,taskId,expectedRevision))
-            }catch (_:Exception) {
-                promise.reject("PLAN_PREPARE","Could not prepare owner task plan")
-            }
-        },"nexa-owner-goal-read-plan").start()
-    }
-
-    /**
-     * View metadata only for an owner-minted plan; never expose encrypted
-     * argument bytes, model input, approvals or a provider send capability.
-     */
-    @ReactMethod fun reviewOwnerReadOnlyPlan(taskId:String,promise:Promise) {
-        if(reactContext.currentActivity?.hasWindowFocus()!=true) {
-            promise.reject("NOT_FOREGROUND","Open Nexa to inspect the task plan")
-            return
-        }
-        try {
-            promise.resolve(NexaTaskStore.readSafeStepSummary(reactContext,taskId).toString())
-        } catch (_:Exception) {
-            promise.reject("PLAN_READ","Cannot safely load the task plan")
-        }
-    }
-    /** The owner must explicitly press Run after inspecting the step list.
-     * Native execution is separately disabled at compile time by default.
-     */
-    @ReactMethod fun runReviewedOwnerReadOnlyPlan(taskId:String,expectedRevision:Int,
-                                                 promise:Promise) {
-        if(reactContext.currentActivity?.hasWindowFocus()!=true) {
-            promise.reject("NOT_FOREGROUND","Open Nexa to authorize the task plan")
-            return
-        }
-        Thread({
-            try {
-                promise.resolve(NexaTaskCoordinator.executeReviewedReadOnlyPlan(
-                    reactContext,taskId,expectedRevision))
-            }catch (_:Exception) {
-                promise.reject("TASK_EXECUTION","Cannot verify native task execution")
-            }
-        },"nexa-reviewed-task-execution").start()
-    }
-
-    /** A separate owner tap resumes only pending, read-only steps after a
-     * verified prefix. It never retries a claimed or uncertain Android action.
-     */
-    @ReactMethod fun continueReviewedOwnerReadOnlyPlan(taskId:String,expectedRevision:Int,
-                                                      promise:Promise) {
-        if(reactContext.currentActivity?.hasWindowFocus()!=true) {
-            promise.reject("NOT_FOREGROUND","Open Nexa before continuing a task")
-            return
-        }
-        Thread({
-            try {
-                promise.resolve(NexaTaskCoordinator.resumeReviewedReadOnlyPlan(
-                    reactContext,taskId,expectedRevision))
-            }catch (_:Exception) {
-                promise.reject("TASK_CONTINUATION","Cannot verify native task continuation")
-            }
-        },"nexa-reviewed-task-continuation").start()
     }
 
     /** Consume a voice-origin request into the existing owner review UI.

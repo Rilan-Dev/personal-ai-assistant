@@ -67,7 +67,7 @@ internal object SarvamModelApiReadiness {
                 .put("max_tokens",20).put("messages",JSONArray()
                     .put(JSONObject().put("role","user")
                         .put("content","Reply OK only. Do not call a function.")))
-                .put("tools",NexaSarvamActionTools.definitions())
+                .put("tools",NexaAgentChatDelegateTool.chatCompletionsDefinitions())
                 .put("tool_choice","auto")
             http.newCall(Request.Builder().url("https://api.sarvam.ai/v1/chat/completions")
                 .header("api-subscription-key",key)

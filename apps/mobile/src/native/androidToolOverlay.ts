@@ -17,6 +17,8 @@ type OverlayNative = {
   requestChatApproval(id:string,summary:string):Promise<boolean>;
   canAutoApproveNavigation(command:string):Promise<boolean>;
   canAutoApproveFullAccess?(toolId:string):Promise<boolean>;
+  markAssistantChatListenerReady?():Promise<boolean>;
+  acknowledgeAssistantChatRequest?(id:string):Promise<boolean>;
 };
 function bridge(): OverlayNative {
   const value = NativeModules.PAANexaToolOverlay;
@@ -29,6 +31,22 @@ function bridge(): OverlayNative {
 export const NEXA_SHARED_OVERLAY_CHAT_EVENT = 'NexaOverlayChatRequest';
 export const NEXA_SHARED_OVERLAY_CHAT_APPROVAL_EVENT = 'NexaOverlayChatApproval';
 export const NEXA_SHARED_OVERLAY_CHAT_TIMEOUT_EVENT = 'NexaOverlayChatTimeout';
+export const NEXA_ASSISTANT_CHAT_REQUEST_EVENT = 'NexaAssistantChatRequest';
+
+/** Replays an unacknowledged, short-lived native voice request after JS is ready. */
+export async function markAssistantChatListenerReady():Promise<boolean>{
+  const value=bridge();
+  if(typeof value.markAssistantChatListenerReady!=='function')return false;
+  return value.markAssistantChatListenerReady();
+}
+
+/** A request is consumed immediately before the normal Chat send path starts. */
+export async function acknowledgeAssistantChatRequest(id:string):Promise<boolean>{
+  if(!/^[0-9a-f-]{36}$/i.test(id))return false;
+  const value=bridge();
+  if(typeof value.acknowledgeAssistantChatRequest!=='function')return false;
+  return value.acknowledgeAssistantChatRequest(id);
+}
 
 /** Delivers a result only to the one outstanding owner-written overlay turn. */
 export async function completeSharedOverlayChat(id:string,response:string):Promise<boolean>{

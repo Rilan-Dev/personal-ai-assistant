@@ -3,6 +3,8 @@
 Date: 2026-11-15
 Status: implementation authorized by the user's existing instruction to proceed without repeated confirmations.
 
+**Superseded on 2026-11-26:** current Nexa mail requests use ACA's shared model-selected chat/tool loop. The legacy direct mobile mail-summary endpoint now returns `410 use_agent_chat` after identity checks and performs no report query.
+
 ## Existing behavior
 
 Nexa Chat has a dedicated read-only ACA connection. For recognized summary prompts it calls the ACA mobile mail-summary endpoint directly. ACA's mobile endpoint and web Live Chat use the same agent-scoped getMailReportEvidence query and summary formatters, so supported prompts read the same synchronized mailbox data. The mobile endpoint intentionally returns at most 50 messages and marks larger reports partial; ACA Live Chat can return up to 500.

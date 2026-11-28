@@ -10,20 +10,16 @@ export type LiveVoiceStatus={
   message:string;
   microphoneActive:boolean;
   microphoneMuted:boolean;
-  pendingAppApproval?:string|null;
-  lastToolResult?:string;
 };
 interface NativeSession {
   startVoiceSession():Promise<boolean>;
   stopVoiceSession():Promise<boolean>;
   getVoiceSessionStatus():Promise<LiveVoiceStatus>;
   setVoiceMicrophoneMuted(muted:boolean):Promise<boolean>;
-  decideVoiceAppAction(approve:boolean):Promise<boolean>;
   checkSarvamVoiceAuthorization():Promise<SarvamVoiceAuthorization>;
   getVoicePermissionMode():Promise<VoicePermissionMode>;
   setVoicePermissionMode(mode:VoicePermissionMode):Promise<boolean>;
   clearVoicePermissions():Promise<boolean>;
-  alwaysAllowPendingVoiceAction():Promise<boolean>;
 }
 function module():NativeSession {
   const m=NativeModules.PAARealtimeVoice;
@@ -37,7 +33,6 @@ export const getLiveVoiceStatus=()=>module().getVoiceSessionStatus();
 export const getVoicePermissionMode=()=>module().getVoicePermissionMode();
 export const setVoicePermissionMode=(mode:VoicePermissionMode)=>module().setVoicePermissionMode(mode);
 export const clearVoicePermissions=()=>module().clearVoicePermissions();
-export const alwaysAllowPendingVoiceAction=()=>module().alwaysAllowPendingVoiceAction();
 export const checkSarvamVoiceAuthorization=()=>module().checkSarvamVoiceAuthorization();
 
 export async function prepareOwnerLiveVoicePermissions(provider:'sarvam'|'openai'|'device'='device'):Promise<boolean> {
@@ -71,10 +66,6 @@ export async function startOwnerLiveVoice(provider:'sarvam'|'openai'):Promise<bo
   return module().startVoiceSession();
 }
 export const stopOwnerLiveVoice=():Promise<boolean>=>module().stopVoiceSession();
-export const decideOwnerLiveAppAction=(approve:boolean):Promise<boolean>=>{
-  if(typeof approve!=='boolean')throw new Error('INVALID_APP_APPROVAL');
-  return module().decideVoiceAppAction(approve);
-};
 export const setOwnerLiveMicMuted=(muted:boolean):Promise<boolean>=>{
   if(typeof muted!=='boolean')throw new Error('INVALID_MIC_MUTE');
   return module().setVoiceMicrophoneMuted(muted);

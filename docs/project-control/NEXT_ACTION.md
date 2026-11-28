@@ -1,3 +1,228 @@
+## Latest action — remove direct saved-review tool dispatch (2026-11-28)
+
+ACA saved WhatsApp-review continuation now re-enters the registered tool loop. The model receives only `whatsapp.send`, while the host pins the saved account, recipient, exact body and original idempotency identity; it rechecks checkpoint expiry and source/access before invocation and still forces human approval. The result is persisted so the old button is not offered again. ACA's six-project typecheck passed; no tests or live operations ran.
+
+Next: verify continuation idempotency, expiry/access revocation and approval display against an isolated ACA database/runtime and browser, then reconcile dirty ACA source before rollout.
+
+---
+
+## Latest action — expose the authorized tool catalog to voice model selection (2026-11-28)
+
+ACA voice no longer relies on transcript keywords to decide whether to use tools. It offers the model the registered, actor-authorized set for every turn, including enabled MCP tools, and keeps write execution behind host permissions and current-turn consent. If no tools are available, voice falls back to a read-only answer; email-content questions still require a verified read. ACA's six-project workspace typecheck passed; no tests or live operations ran.
+
+Next: verify conversational turns, tool selection, no-tool behavior, MCP approvals and activity rendering in isolated ACA and Android acceptance; reconcile the dirty ACA source with the authoritative server checkout before rollout.
+
+---
+
+## Latest action — preserve cumulative ACA run budgets on resume (2026-11-28)
+
+ACA now computes the remaining owner-selected wall-time budget from the original run start and applies it across pause/resume attempts. Resume controls close after that deadline, and the server-side transition rechecks expiry atomically. The worker settles a zero-budget claim without entering the model/tool loop. DB and worker typechecks passed; no tests or live operations ran.
+
+Next: reconcile the dirty ACA worktree with the authoritative checkout, then verify deadline and pause/resume races in an isolated database/worker before migrations or flag changes. No server or release state changed.
+
+---
+
+## Latest action — restore and accurately settle ACA activity after reconnect (2026-11-28)
+
+Nexa now restores the last completed ACA foreground answer with its saved, sanitized tool timeline when the app reconnects after the stream ended before the result appeared. Previously, startup recovery skipped completed foreground turns, so the local chat could remain empty while the answer was available in ACA's saved activity. Running tool rows show elapsed time in live and restored activity; terminal ACA turns and stopped local runs with an unmatched tool-start event render that step as outcome unknown instead of still running. No request or tool is replayed.
+
+Next: typecheck and review the source diff, then verify completed, interrupted, failed and running turn restoration, elapsed display, and unknown-outcome activity in the isolated ACA/Android acceptance pass. The live server, database, migrations, flags and release state remain unchanged.
+
+---
+
+## Latest action — ACA internal agent record ACL hardening (2026-11-28)
+
+ACA source now includes migration `0093_internal_agent_records_client_acl.sql`, which revokes browser database roles from internal MCP credential/binding records, activity, durable runs/follow-ups, personal memories, checkpoints, and MCP approval records. The exact server-base review snapshot includes the migration. It remains unapplied; MCP feature flags are still off. No server, database, or deployment state was changed.
+
+Next: reconcile the divergent local ACA checkout with the authoritative server source, then verify migration 0093 and the gated MCP/background flows in an isolated ACA database/API plus a synthetic MCP service. Exercise Nexa's agent activity/history UI against that environment on Android. The emulator check covered Chat's initial render only; it did not exercise running activity or older-message pagination against ACA.
+
+## Latest action — autonomous dispatch recheck (2026-11-28)
+
+A fresh production-path scan found Nexa's `tool.execute` call only inside `AgentHarness`, after model selection and harness policy. ACA's chat, voice, scheduled, background, automation, and MCP actions resolve through the registered executor; the old `dispatchAgentExecution` and `executeProductActions` exports still fail closed and have no production callers. Follow-up correction after the saved-review continuation slice: the owner-button path reloads and revalidates the scoped checkpoint, then submits its pinned payload through the registered model loop with the original idempotency key and human-approval requirement. Other literal-name dispatch remains limited to explicit owner form controls and one-use owner-approved MCP proposals; no free-form assistant text directly dispatches a built-in executor. This is source evidence, not runtime certification.
+
+## Latest action — older ACA messages in active Chat (2026-11-28)
+
+Opening a saved ACA conversation now keeps its validated history cursor in the main Nexa chat. Owners can load earlier pages in place; Nexa deduplicates by ACA message ID and restores the previous viewport after older rows are prepended. The in-flight read is aborted on conversation/agent changes, ACA disconnect, runtime shutdown and app teardown. The separate read-only history viewer remains available. Mobile TypeScript check and focused diff check passed. No API/database acceptance, tests, migration, feature flags, deployment or push was performed.
+
+Follow-up packaging and basic Android render check: the temporary short-path build copy's `App.tsx` was synchronized to the current file; `apps/mobile/src` (43 files), Android app main source (129), agent-core source (26), agent-contracts source (4) and agent-runtime source (6) matched the working repository after line-ending normalization. `package-lock.json`, mobile package metadata, Android Gradle configuration and `App.tsx` also matched exactly. `npm ci --no-audit --no-fund`, mobile typecheck, and `:app:assembleDebug -PpaaUseEmbeddedJsBundle=true` passed. The default debug APK could not update the existing Nexa debug install because its signing key differs; Android rejected the update without replacing it. I built a temporary isolated package `dev.rilandev.personalaiassistant.chatuiqa.debug` at version `0.3.2026112802` and installed it on `Medium_Phone_API_37.0`. Nexa rendered its Chat welcome, composer and navigation; screenshot: `C:\Users\suajt\AppData\Local\Temp\nexa-agent-chat-ui-qa-20261128\chat-initial.png` (SHA-256 `5D0784245F06805C14CD287F66B5953D6B2EBA25B3F83FF5F44B73FE5C26FC48`). The APK is `D:\nexa-workspace-short-path\apps\mobile\android\app\build\outputs\apk\debug\app-debug.apk` (186,620,006 bytes, SHA-256 `9C8CC333519B1075F3D2A167DED927E2F8C49160DF5BAC42888387E75A02865A`). ACA origin was unset; no live provider/agent activity or older-history page was available to exercise. The temporary QA app was uninstalled and the emulator shut down; no permission was granted.
+
+Read-only BridgeHead inspection found the server checkout clean at `2feee65`, but it does not contain the public commit object; `git ls-remote` reports public `origin/Development` at `3e9aae7`. The local ACA checkout still has 180 dirty/untracked entries and was not merged or deployed. I made no fetch or ref changes on the server.
+
+Next: reconcile ACA source against the server base; then use an isolated ACA service with synthetic conversation and activity data to verify older-page cursor/scroll anchoring and the active, interrupted, canceled, and completed agent timeline states on Android. Live SSE reconnection remains separate from exact-turn read-only polling; do not replay an interrupted turn or its tools.
+
+## ACA public Development patch compatibility — 2026-11-28
+
+Created a separate detached review worktree at public `origin/Development` commit `3e9aae790f5b66c2710539959dd349a7fbd60868`. The local ACA implementation patch applied there after ignoring line-ending differences; the source baseline had six unrelated launcher/config changes and no overlapping file edits. Lockfile-frozen dependency installation completed, and `pnpm typecheck` passed all six ACA workspaces (`shared`, `db`, `agent-core`, `email-agent-runtime`, `web`, and `worker`). The original dirty ACA checkout and read-only BridgeHead server checkout were not changed.
+
+This confirms TypeScript compatibility with that public ref only. The server checkout is at a different commit (`2feee65fc4d5bb8ad52b3f92774b6ecd88dcdee6`); migration ordering, runtime/API/database behavior, provider flows, and Android/browser acceptance remain open. No tests, migration, feature-flag change, server write, deployment, or push occurred. The CRLF-aware whitespace check reports one existing extra blank line at the end of the copied `worklog.md`.
+
+Exact server-base follow-up: the clean server commit object is present in the local Git store and shares the public ref's two parents, but its tree differs in seven launcher/config files after line-ending normalization. I extracted the server commit into a temporary source snapshot, applied the tracked implementation patch, and copied all 60 untracked implementation files with no path collisions. `pnpm install --frozen-lockfile --prefer-offline` and the six-workspace `pnpm typecheck` passed against that server-base snapshot. The server checkout and all remote refs remain untouched.
+
+Next: review ordered migrations and complete isolated database/API, provider/OAuth, admin/browser and Nexa-device acceptance before considering rollout. Runtime compatibility, MCP authorization/refresh/revocation and background interruption behavior are not established by TypeScript checks.
+
+## Latest action — saved ACA conversation picker and background continuity (2026-11-28)
+
+Nexa Chat now lists up to 40 recent ACA conversations with current-chat, active-run, follow-up and MCP-review indicators. Selecting a chat loads its newest 20 validated text-only messages, serializes the secure ACA pointer write by conversation generation, marks shortened messages, clears stale UI state and refreshes that chat's server status. New Chat and switching no longer require an ACA background run or MCP review to be resolved first; the server retains those records on the old conversation, Nexa stops polling while away and restores them when the owner returns. Foreground ACA streams and unresolved local Android approvals still block switching.
+
+ACA web and Nexa mobile TypeScript checks passed individually. Targeted tracked `git diff --check` passed in both repos. A concurrent pair of checks first hit Node out-of-memory; sequential reruns passed. No tests, API/database acceptance, migration, flags, APK install, Android device acceptance, deployment or push was performed. The list/history and secure-switch behavior remain unverified against a live isolated ACA database/device. This UI slice adapts upstream session-list and activity patterns; it did not copy new source modules from the four reference repositories.
+
+Next: reconcile the dirty local ACA source with the authoritative Development checkout, then verify bearer scope, list/status gates, secure restore, background-run continuity and MCP-review return path against an isolated ACA service and Android device. Keep migrations and runtime flags gated until normal release acceptance.
+
+---
+
+## Latest action — distinct Nexa/ACA new conversations (2026-11-28)
+
+The Nexa New Chat action now creates an explicit empty conversation through ACA's feature-gated mobile bearer route, then stores that conversation ID in the secure ACA session before clearing the visible transcript. It no longer reuses the prior ACA conversation. ACA validates a supplied current conversation against the selected organization and agent; for older Nexa sessions without a saved pointer, it checks the latest conversation Nexa would restore for an active/resumable background run or unresolved MCP owner review. Nexa disables the control while its known run still has controls or a queued follow-up and fences repeated taps during the request. If ACA creation fails, the old conversation and transcript stay selected.
+
+ACA web and Nexa mobile TypeScript checks passed. No tests, API/database acceptance, migration, feature flag change, APK install, Android device check, deployment or push was performed. Live acceptance remains open.
+
+Next: accept the Nexa mobile POST with a valid device session, verify the new conversation is isolated from prior history, and check active-run/MCP-review refusal against an isolated ACA database. Reconcile local ACA source with the authoritative Development checkout first.
+
+---
+
+## Latest action — shared ACA MCP approval surfaces (2026-11-28)
+
+Nexa Chat now mounts an owner-only MCP review panel for the active ACA conversation. It uses the existing bearer-authenticated ACA session to list approvals, display the captured untrusted MCP description, exact pending arguments and saved results, and require explicit one-call confirmation. After an uncertain outcome, the panel shows the retained encrypted exact call and lets the owner record an inspected applied/not-applied result; it does not offer a retry. ACA Chat/Voice consumes the same route. The owner reconciliation clears stored arguments; unreviewed uncertain call arguments are purged after seven days. Nexa root/mobile/agent-runtime typechecks passed; no tests, provider request, database operation, migration, flag change, APK install, browser/device acceptance or deployment was performed.
+
+Next: perform authorized isolated ACA database/API acceptance, then build and verify Nexa against that isolated service on Android. Review MCP migration 0089 and the complete proposal/approval/timeout/restart/rejection flow before any migration or flag enablement. Source reconciliation and server rollout are separate release steps. Keep both MCP flags disabled.
+
+---
+
+## 2026-11-28 — foreground turn activity recovery
+
+### BYOK native function catalog
+
+Nexa's direct provider planner sends model-visible schemas from the registered tool catalog to OpenAI-compatible chat-completions providers. Native function calls are mapped back to exact registered IDs; pseudo-tool JSON is no longer executable. Results return in bounded provider tool-result messages and still pass local exact-request, schema, capability, owner-review and journal policy. OpenRouter's selected model may not support functions, in which case owner actions fail closed. Root/mobile/agent-runtime TypeScript checks passed; `git diff --check` passed with line-ending warnings. Next: accept each configured provider/model's native tool-call protocol and the Android review/interrupt/result UI. No tests, provider requests or device acceptance were run. This adapts the project's four reference reviews without vendoring an upstream agent runtime.
+
+### Fail-closed screen tool selection
+
+Nexa no longer synthesizes screen observation/navigation tool calls from request phrases when model tool selection is disabled. A configured model must select the exact registered read tool and owner-released input; otherwise Chat requests provider setup and returns no screen data. The phrase-matching demo planner is no longer exported by the agent package; its isolated fixture remains only for the package demo test. The source-contract expectations now cover model-selected calls and the disabled-mode clarification. No tests or device/provider acceptance were run.
+
+### Planner interruption status
+
+When the owner aborts while a planner call is pending, `AgentHarness` now saves the session as cancelled if the planner rejects, matching cancellation handling after planning and during tool execution. Nexa typecheck passed; tests and device/provider acceptance were not run.
+
+### Privacy-safe local activity labels
+
+The local activity timeline now shows an allowlisted app name, scroll direction or flashlight state, plus user-facing screen-read labels. It does not display recipients, message text, search queries, screen contents or other tool arguments. Completed activity groups use screen-reader labels for agent steps. Typecheck passed; verify the rendering and accessibility labels on Android.
+
+Nexa requests ACA's lightweight activity response after validating the saved organization and agent. Interrupted, failed and still-unconfirmed turns restore as historical cards; a restored running foreground turn shows a working indicator and starts read-only polling by exact turn ID and event cursor until ACA reports a terminal state. Tool activity and the saved answer update in place. Transport failures show reconnecting state; authorization loss marks activity unavailable. Polling pauses while Android is backgrounded and stops on target change or disconnect. Background run cards and their turn activity are deduplicated using the server's distinct run and turn IDs. After stream failure or cancellation, Nexa also polls the exact turn. No original POST or tool call is repeated. The ACA `activityOnly=true` path avoids downloading the transcript unless an exact turn query needs the saved answer. Nexa root/mobile/agent-runtime `npm run typecheck` and focused diff checks passed. No tests, migrations, flags, provider calls, APK build/install, device acceptance or deployment were run.
+
+### ACA paginated history response validation
+
+The Nexa history client rejects duplicate message IDs, messages ordered backward by timestamp, empty pages that claim more history, inconsistent cursors and cursor overlap. Mobile TypeScript validation and focused diff checks passed. History endpoint acceptance still requires the isolated ACA database and Android viewer acceptance; no test, API call or device run was performed.
+
+### Agent mode documentation alignment
+
+README setup guidance now matches source: configured BYOK providers select exact registered tools with native function calls inside the bounded mobile harness; the optional LangGraph service remains a separate planning-only path. Android is the final permission, approval and action-journal authority. When no provider or ACA agent is configured, Chat does not fall back to a phrase-matching demo planner. No provider or device acceptance was run.
+
+Next: accept the turn cursor poll and paginated history endpoint against an isolated ACA database, then check the viewer on Android. Reconnecting the original live SSE stream remains separate from read-only recovery. Keep migrations 0076–0088 and related feature flags off until ordered database review and end-to-end API/UI/device acceptance. The detailed architecture and upstream adaptation map is in [Autonomous Assistant Implementation Plan](../architecture/AUTONOMOUS_ASSISTANT_IMPLEMENTATION_PLAN.md).
+
+### Chat live activity scroll
+
+Nexa Chat now preserves an owner's position when new streamed text or agent activity arrives away from the latest turn, and provides a “Latest activity” jump control. A new submitted request resumes following. Next: verify behavior in Android with long conversations and rapidly updating tool activity alongside the ACA history viewer acceptance below; no emulator or device run was performed for this slice.
+
+### ACA stop outcome
+
+When the owner stops a foreground ACA request, Nexa no longer claims that no business action occurred. It advises reviewing saved tool activity because an already-started tool may have completed. Exact-turn reconciliation remains active when the server supplied the turn ID.
+
+The Chat Stop control now shows a pending abort, prevents repeat taps and distinguishes cancellable agent work from non-cancellable approval persistence. Verify both states on Android alongside the long-stream follow-latest behavior.
+
+### Expandable agent activity
+
+Nexa now retains validated ACA activity up to the parser bound and supports expanding older steps in both the ACA tool timeline and local AgentRunTimeline. The default stays recent-first and grouped. Verify long runs and screen-reader labels on Android.
+
+ACA tool detail rows now show each host-reported completed/failed step duration. Durations are not summed in a grouped-success heading because bounded read calls may have overlapped. Nexa root/mobile/agent-runtime typecheck passed; no tests or device acceptance were run.
+
+### Local interrupted-run timeline
+
+When a local Android task resumes from its encrypted checkpoint, Nexa now reconstructs up to 32 earlier tool steps as status-only timeline rows before continuing. It accepts only tool IDs still present in the active registry, keeps only allowlisted app/direction labels, and drops all saved arguments and result data. The Nexa root/mobile/agent-runtime TypeScript check passed. Android interruption/resume rendering still needs device acceptance; no tests or device run were performed.
+
+### Local interruption outcome review
+
+Nexa's version-2 Android checkpoint persists the exact pending call before the durable action claim, keeps it pending until the sanitized observation is committed, and binds resume to the original conversation ID and optional BYOK provider scope. Legacy ambiguous checkpoints, cancellations during an in-flight call, thrown tool executions and reused action claims become `outcome_unknown`; the owner checks the target app/service and explicitly dismisses the record before another local task can start. Safe v2 checkpoints without an in-flight call can resume or be dismissed. Root/mobile/agent-runtime typechecks, `:app:compileDebugKotlin` and `git diff --check` passed. Next: validate process-death timing, cancellation, retry/dismissal, provider/chat matching and the recovery timeline on Android; no tests or device acceptance were run.
+
+Live local planning and Android tool rows now include isolated elapsed clocks; settled calls show their duration. Nexa adds timestamps only to in-memory display events; restored history without a trustworthy runtime timestamp does not show elapsed time. Root/mobile/agent-runtime TypeScript checks passed; Android rendering and approval-resume row behavior still need device acceptance. No provider or device action was performed for this slice.
+
+Nexa Chat no longer connects the offline phrase-matching demo planner or simulated device tools when the Android host runtime is unavailable; it uses the configured-agent clarification instead. The isolated mock module remains for its package-level demo test only. Review the debug-only PowerShell bridge as a separate QA control surface; it is not registered in release builds or the model-selected Chat catalog.
+
+## Continuation — registered dispatch audit and MCP mutation approval
+
+A focused production-source scan found no active phrase-to-tool dispatcher in Nexa Chat or the ACA Chat/scheduled agent loops. Nexa's Android exact-ID switches are host executors behind the registry; ACA's retired product-action and direct-dispatch functions fail closed. Explicit product review endpoints remain owner-triggered.
+
+The current shared MCP gateway is read-only by design: `mcp.invoke`, binding queries and the admin toggle all require the tool to be explicitly enabled as read-only, and remote annotations cannot grant execution authority. Generic mutation support still needs a durable exact-call approval record, current-permission recheck, one-use claim, interruption reconciliation, and owner UI across Chat/voice. OAuth and refresh/revocation lifecycle are also open. Next source development: build the generic approval lifecycle while leaving MCP and background feature flags off; then exercise a synthetic MCP server and approval flow only after the isolated ACA database is available.
+
+## Latest implementation status — 2026-11-28
+
+### MCP metadata trust boundary
+
+ACA's shared tool-planning prompt now treats connected MCP tool names, descriptions and parameter metadata as untrusted, while host-side registration, schema checks and current permissions remain the authority. MCP results are already bounded and marked untrusted; the installed client validates structured results against the saved optional output schema. ACA's six-workspace typecheck and CRLF-aware diff check passed. No tests, migrations, flags, live services, providers, deployment or device actions were run. Keep migrations 0076–0088 and feature flags off; reconcile local/server source before isolated database/API/browser/device acceptance.
+
+### Live elapsed agent status
+
+Nexa now shows a per-second elapsed duration alongside active foreground ACA progress and running ACA background-task cards. The clock is isolated from transcript rendering and does not announce each tick to assistive technology. Background start time comes from the persisted ACA run record; queued tasks show no elapsed runtime. Nexa root/mobile/agent-runtime TypeScript checks and focused diff verification passed. No tests, live APIs, device acceptance or deployment were performed.
+
+### Resilient background status polling
+
+The chat poller now pauses status requests while Android is inactive, waits for each request to settle before scheduling another, backs off transient failures to 15 seconds, aborts reads when the tracked ACA target/session changes, and stops on 401/403 with a visible reconnect/access notice. Completed tasks remain monitored while ACA still reports a queued or promoted follow-up. Nexa root/mobile/agent-runtime typechecks and `git diff --check` passed. Poll timing and auth recovery still need device and live ACA acceptance; tests were not run.
+
+### Personal-content logging audit
+
+Reviewed Nexa JS agent paths and Android screen observation/scroll/navigation logging, plus ACA chat error and email/MCP/WhatsApp audit paths. Removed dynamic screen/package/resource/bounds/action details from Android debug logs. The reviewed agent paths log no raw prompts, visible screen text, credentials, MCP input/output, message bodies, or tool results; ACA metadata audit records and generic lifecycle/error categories remain. This was a scoped source audit, not device logcat or whole-app certification. Android `:app:compileDebugKotlin` and focused diff check passed; tests were not run.
+
+### Separate ACA history viewer
+
+Nexa now offers an owner-opened, read-only ACA history modal separate from device-local chat. ACA returns a maximum of 20 user/assistant messages per page, caps text at 6,000 characters, omits structured tool/checkpoint payloads, and validates keyset cursors within the requested organization, agent and conversation. The UI loads only after the owner opens it and fetches earlier pages on demand. Nexa root/mobile/agent-runtime and ACA six-project TypeScript checks passed; CRLF-aware focused diff checks passed. No tests, migrations, feature flags, live APIs, Android device acceptance or deployment were run. Next: validate mobile bearer/organization scope, cursor boundaries and rendering against an isolated ACA database and Android app; full live SSE reconnect remains open.
+
+### Saved task requests route through Chat
+
+The Tasks panel no longer maps saved text to fixed native battery/storage/status calls. “Review in Chat” only pre-fills the composer; the owner sends the request through the configured Nexa or ACA agent, which selects registered tools. Legacy native step records remain historical and are not resumable from Tasks. Nexa TypeScript checks and Android `:app:compileDebugKotlin` passed; no tests, device/provider acceptance, migrations or deployment were run.
+
+The latest ACA source slice retired ambient `rag_search` and implicit email-index retrieval, then restored Knowledge Base access through the explicit agent-scoped `knowledge.search` registry tool. Its full-text index migration 0082 is source-only and unapplied. ACA now adds creator-controlled background pause/resume/cancel across the web chat and Nexa, with safe-boundary pause semantics and requested 5/15/30-minute per-run caps (15-minute default), bounded by the worker's operator cap (900-second default / 3600-second maximum); source-only migrations 0086 and 0087 add pause states and persisted caps. Next: reconcile ACA source, review migrations 0076–0087 through the authorized process, and accept agent isolation, search relevance, pause/cancel/reconnect behavior before enabling flags. Personal memory remains a separate owner-scoped registered tool. ACA web and Nexa expose one creator-owned follow-up slot behind active runs; only successful parent completion promotes a distinct child run, while other outcomes block the prompt for review. Migration 0084 and its flag remain unapplied/off. The complete delivery and acceptance map is in [Autonomous Assistant Implementation Plan](../architecture/AUTONOMOUS_ASSISTANT_IMPLEMENTATION_PLAN.md).
+
+The cross-repository delivery map and remaining acceptance gates are in [Autonomous Assistant Implementation Plan](../architecture/AUTONOMOUS_ASSISTANT_IMPLEMENTATION_PLAN.md).
+
+Nexa's direct BYOK planner can now select one read-only search over older messages in the same local chat/provider when the normal eight-message or 3,600-character context window omits them. Android bounds and scopes the encrypted transcript query; the model receives matching excerpts as untrusted context, while Nexa UI state and action checkpoints redact both excerpts and the search query. Root/mobile/agent-runtime TypeScript checks, Android Kotlin compilation and whitespace check passed. No tests, provider calls or device acceptance were run. Continue the remaining runtime acceptance and migration/source reconciliation gates in the implementation plan.
+
+2026-11-27 source continuation: ACA voice now streams host-generated sanitized tool start/completion events to its voice UI and persists turn progress/tool labels to the linked chat timeline when activity persistence is enabled. Turn lifecycle becomes interrupted on disconnect. The voice request loads its prior transcript context before saving the current utterance, avoiding duplicate context. ACA's six-project TypeScript check passed; database, provider, browser and live voice acceptance remain open.
+
+- On branch `Development`, Android assistant/wake requests, floating quick prompts, and OpenAI Realtime/Sarvam Model API tool requests enter the existing main Chat `send()` path. ACA-hosted MCP connections and the shared agent registry remain on ACA; Nexa uses the same authenticated organization/agent conversation and does not add another model/tool loop. Explicit ACA business writes and connected-service/MCP requests now reach that server loop, where current actor permissions, saved agent-tool grants and approval workflows decide whether to execute. Mixed ACA plus direct Android screen-control requests remain separated. The Sarvam voice-agent transport remains conversational because it has no structured function-call contract.
+- ACA's latest source slice moved chat rolling/unread/exact-date and voice rolling/unread mail report execution into the model-selected `email.report` tool. The host pins supported current-turn date and filter scope, while the shared ACA activity event identifies it as “Verified mail report”; Nexa's chat timeline renders tool lifecycle state without duplicating tool policy on-device. The legacy mobile mail-summary endpoint now returns 410 without reading mail; the current app uses the shared chat loop.
+- Nexa now groups consecutive successful ACA tool steps after two completions and leaves a running or failed step expanded in the timeline. This ports OpenHands Canvas's compact grouping/stable identity behavior to the mobile chat and keeps the existing sanitized ACA labels. Source provenance and the MIT notice are recorded in `THIRD_PARTY_NOTICES.md`.
+- Latest Nexa source continuation also routes screen reads and taps through model-selected registered tools. Host-side visible-controls insertion and tap synthesis were removed; exact owner-released read scope, snapshot-bound actions, native capability checks, review and evidence remain required. Local Android runs now render sanitized planning/tool/approval/completion state in chat. Nexa root/mobile/agent-runtime TypeScript checks and `git diff --check` pass. Latest ACA verification passes **262 web files / 1,642 tests**, **441/441 worker tests**, and the six-project typecheck; Android `:app:compileDebugKotlin` passes, but no APK assemble/install or device acceptance was run.
+- Recognized single-action Android requests now also require an exact model-selected registered call; a provider response that claims completion without calling the authorized tool is rejected. This closes the last live one-step selector bypass found in the direct planner scan.
+- Source now includes an owner-facing ACA personal-memory browser in Nexa Preferences. The owner can list, filter, add, edit and forget notes for the selected agent; ACA validates the mobile session, current organization permission, active agent, note content and version on each operation. Notes show created/updated channel and timestamps, and model memory-search results carry owner/agent/source/freshness metadata as untrusted context. ACA migration 0081 and `AGENT_PERSONAL_MEMORY_PROVENANCE_ENABLED` are source-only/default-off; no migration or feature flag was applied.
+- Nexa can explicitly queue an ACA chat request in the background, display persisted run/tool activity, restore the latest ACA run after reconnect, and request creator-only cancellation. This reuses the Keystore-backed ACA session and conversation checkpoint; device actions remain local to the Android executor. Root/mobile/agent-runtime TypeScript checks pass, as do the paired ACA DB/worker/web checks and both diff checks.
+- ACA source now supports encrypted seven-day checkpoints for successful safe-read tool results. Manual continuation after tool activity is allowed only when every prior tool has a checkpoint and the worker reauthorizes each original input against current tool policy and account/MCP access before restoring the result to model context. The checkpoint payload never appears in the chat activity/status API; writes, failed reads and uncertain tool outcomes remain non-resumable. Migration 0080 is unapplied and its flag remains false.
+- BridgeHead read-only inspection found the ACA server checkout clean on `Development` at `2feee65`, while the local dirty checkout is `3dfbb083`. No server or live database changes were made; reconcile the source divergence before rollout.
+- The current source continuation adds a per-conversation guard: ACA rejects duplicate background work, background admission during the latest active foreground turn, and interactive sends while a background run is active. Foreground input and its turn record are created atomically, including the registered mail-report tool and retained deterministic WhatsApp flows; the worker claims any pre-existing queued runs in FIFO order. ACA web disables the composer while the run is active; Nexa surfaces a clear conflict if another client sends. This follows DSH admission/queue patterns in ACA's own code; it does not copy upstream files.
+- This is source work, not complete autonomous-agent acceptance. ACA migrations 0076–0088 remain unapplied and `MCP_TOOL_GATEWAY_ENABLED`, `AGENT_ACTIVITY_PERSISTENCE_ENABLED`, `AGENT_BACKGROUND_RUNS_ENABLED`, `AGENT_RUN_CHECKPOINTS_ENABLED`, `AGENT_PERSONAL_MEMORY_ENABLED`, `AGENT_PERSONAL_MEMORY_PROVENANCE_ENABLED`, `AGENT_BACKGROUND_FOLLOWUPS_ENABLED` and `AGENT_CONVERSATION_SUMMARIES_ENABLED` remain off. Browser/device QA, live provider call, migration, deployment and APK install were not performed. The installed APK does not contain current source.
+- ACA permits a creator to restart a terminal run before tool activity, or continue after tool activity only from complete, encrypted safe-read checkpoints whose original inputs pass current authorization again. It does not restore model internals. Writes, failed/missing checkpoints and uncertain outcomes remain blocked. ACA source also has explicit owner/agent-scoped lexical memory tools for chat, voice and background chat, plus the Nexa memory browser; migrations 0079, 0081, 0083 and 0088 are unapplied and the associated feature flags remain off. Semantic/vector retrieval and source-linked context summaries are source-implemented; migration of specialized deterministic routes and physical voice/background acceptance remain open.
+- Nexa persists the active local-chat session ID and restores the last eight user/assistant messages in the chat window after app restart. Its direct BYOK planner receives at most eight prior entries from the same chat recorded under that same provider; voice, tool rows, device observations and other chats/providers are excluded. A resumed unfinished request and following status messages are trimmed. Settings discloses that this bounded context is sent to the selected provider. Older history now also has an encrypted, source-linked summary; it remains historical transcript context, not persistent semantic memory or action permission.
+- Verification for the prior slice: root/mobile/agent-runtime TypeScript typecheck, Android `:app:compileDebugKotlin`, and Nexa `git diff --check` passed. The latest ACA DB/web/worker and Nexa root/mobile/agent-runtime TypeScript checks pass; Nexa `git diff --check` and ACA `git -c core.whitespace=cr-at-eol diff --check` pass. Plain ACA `git diff --check` reports CRLF whitespace from Windows line-ending handling. No automated tests, APK install, live provider request, ACA migration/deployment or device acceptance was performed in that continuation.
+
+## 2026-11-26 continuation — mobile requests routed through ACA policy
+
+- Nexa no longer blocks explicit ACA business writes locally. Those requests enter the same `/api/chat/stream` agent tool loop as reads; ACA controls registry visibility, current actor permissions, explicit intent and existing approval/reconciliation. Mixed device-screen plus ACA requests still stop for clarification.
+- Retired the legacy direct mobile mail-summary endpoint. Authenticated calls receive HTTP 410 `use_agent_chat`; no report query or static formatter is called. Current Nexa source already uses ACA Agent Chat.
+- The existing OpenHands Canvas grouping adaptation remains the only upstream-derived code behavior in Nexa; no OpenCode or DeepSeek source was copied. The other repos inform the documented tool lifecycle, admission and durable-run architecture patterns.
+- Existing API and routing assertions were updated, not run. ACA web and Nexa mobile TypeScript checks passed; ACA CRLF-aware and Nexa diff checks passed. Migrations 0076–0079 and all associated flags remain off; no APK, provider, server or deployment change.
+
+## 2026-11-26 continuation — model-selected Android fact tools
+
+- Nexa's BYOK planner now sends native requests to the provider instead of returning `parseNativeOwnerIntent` as an immediate tool call. Sarvam receives the registered function catalog with `tool_choice: auto`; host validation, current-turn intent checks, owner review, Android permissions and the native action journal still gate execution.
+- Single and multi-fact battery/storage Chat requests now use the model-selected Android registry, including `device.storage_status`. The model chooses the read order; a host guard restricts calls to requested reads, and the final response is composed locally from complete verified results. The live Chat path no longer wraps these calls in the debug-only review-only task admission adapter. Ordinary live Chat requests without a configured model planner ask the owner to connect one instead of using the phrase-based offline planner.
+- The five-home-app pilot now uses `device.inspect_home_apps` in the registered tool catalog. The configured provider chooses that exact empty-input read; Nexa locally accepts only the bounded native aggregate result, and the existing Android home-screen/visibility checks, `device.observe` grant and durable one-time owner approval still gate execution. It is included in the floating-chat approval summary as well.
+- The non-fact multi-action grammar is now an exact authorization scope: a configured model must propose the next exact registered tool and input, and the host checks native evidence before asking for another call. Offline Android assistant speech enters shared Nexa Chat except stop/goodbye and explicit owner-task admission. Removed the local overlay phrase executor, raw owner-read bridges and static sequence dispatch; the native outcome formatter only summarizes completed results, and sequence continuation requires a configured model selection. Saved Tasks now only prefill Chat, and the owner sends requests through the configured agent. This source slice does not complete the overall task.
+- Verification: Nexa root/mobile/agent-runtime TypeScript checks and Android :app:compileDebugKotlin passed after the static-dispatch cleanup; the source scan found no active local phrase executor or raw read bridge. ACA typecheck and both repository whitespace checks were green before this cleanup. Automated tests, provider requests, APK installation, device interaction, migrations and deployment were not run.
+
+## Next implementation gates
+
+1. Reconcile the local ACA `Development` branch with the remote/server checkout, review migrations 0076–0088 and feature flags, then complete the authorized shared-database queue/status/pause/cancel/reconnect, checkpoint encryption/isolation/current-authorization, source-linked summary invalidation and interruption-quarantine acceptance before enabling them.
+2. Complete migration/database and signed-in UI acceptance for the gated owner memory browser and source/freshness provenance; complete semantic-memory migration/indexing and source-linked summary acceptance; exercise protected verified tool-result continuation at the accepted migration boundary. ACA's current explicit per-owner lexical memory remains separate from Nexa's active-chat transcript.
+3. Complete the OpenAI Realtime and Sarvam Model API voice-to-Chat acceptance on the unlocked physical device; verify exact transcript handoff, visible task activity, approval/resume/cancel, and no duplicate execution after interruption.
+4. After source and backend gates, build and install a new APK and run the authorized acceptance on the unlocked physical Infinix. Do not claim live provider/device acceptance before evidence.
+
 ## Latest status — 2026-11-21 Full Access recheck
 
 - Physical Infinix `099344034S003788` only; no emulator was used. Debug build `0.3.2026112106` remains the installed app. Earlier Flow 18 (Chat → Clock) and Flow 20 (floating Chat → Clock) passed on this build without a Nexa approval card.
@@ -1159,7 +1384,7 @@ Still enforced by policy: exact owner review for message, call, and payment acti
 
 ## Latest — Nexa–ACA shared backend verification (2026-11-21)
 
-Ready locally: the Nexa mobile Chat adapter calls ACA's shared chat-turn handler and existing identity, organization membership, agent configuration, conversation, mail, and tool services. It does not connect to PostgreSQL directly and does not create a second business database. Mobile chat remains server-enforced read-only for this first parity gate; ACA authorization and configuration revision checks remain authoritative.
+Historical first-parity note: the Nexa mobile Chat adapter calls ACA's shared chat-turn handler and existing identity, organization membership, agent configuration, conversation, mail, and tool services. It does not connect to PostgreSQL directly and does not create a second business database. The read-only restriction described here was superseded on 2026-11-26: explicit supported writes now enter the same server loop and remain subject to ACA authorization, policy and approval checks.
 
 Verification: ACA focused mobile boundaries/parity passed 40/40 tests, the full web suite passed 1,670/1,670 across 265 files, monorepo typecheck passed, and web lint completed with 0 errors and 16 existing React-hook warnings. The current Nexa emulator Screen Assist build and live one-shot capture/scroll evidence are recorded above.
 

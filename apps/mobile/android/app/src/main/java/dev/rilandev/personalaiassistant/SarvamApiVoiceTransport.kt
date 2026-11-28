@@ -37,10 +37,8 @@ internal class SarvamApiVoiceTransport(
         fun connected()
         fun audio(pcm16: ByteArray)
         fun interrupted()
-        /** Return true only if an explicit owner request needs native review. */
-        fun ownerRequest(text: String): Boolean
-        /** Model proposals must pass explicit owner-utterance intent and native approval. */
-        fun requestNativeTool(name:String,args:String,callId:String,utterance:String):Boolean
+        /** Routes the exact owner transcript to the shared Nexa Chat agent loop. */
+        fun delegateAgentTask(utterance:String):Boolean
         fun failed(reason: String)
         fun ended()
     }
@@ -90,11 +88,6 @@ internal class SarvamApiVoiceTransport(
     private val generation = AtomicInteger(0)
     private val ttsGeneration = AtomicInteger(0)
     private val turns = ArrayDeque<Pair<String,String>>()
-    private data class PendingModelTool(
-        val turn:Int,val round:Int,val callId:String,val body:JSONObject,
-        val tool:JSONObject,val ownerUtterance:String
-    )
-    private var pendingModelTool:PendingModelTool?=null
     private val sessionId = "voice-sarvam-" + java.util.UUID.randomUUID().toString()
     private var pendingSpeech: String? = null
     private var pendingCompoundFragment:String?=null
@@ -224,7 +217,6 @@ internal class SarvamApiVoiceTransport(
         generation.incrementAndGet()
         synchronized(lock){
             modelCall?.cancel(); modelCall=null; pendingSpeech=null
-            pendingModelTool=null // A fresh owner utterance revokes stale model proposals.
         }
         // Bulbul has no in-band cancel. Drop old audio immediately and open
         // a clean TTS websocket for the next spoken reply.
@@ -269,23 +261,8 @@ internal class SarvamApiVoiceTransport(
             recentUtteranceAt=now
         }
         NexaConversationDb.append(context,sessionId,"voice","sarvam-api","user",restored)
-        // Native owner-approval is an independent consent boundary. No
-        // model instruction or transcript may silently execute a phone tool.
-        // Tool execution is never allowed to crash the provider WebSocket
-        // callback thread or the whole Android app. Return a spoken failure
-        // rather than an uncaught OEM BatteryManager/Accessibility exception.
-        val locallyHandled=try { callbacks.ownerRequest(restored) }
-            catch (_:Exception) {
-                speak("Android could not process that device request. You can retry after checking Nexa permissions.")
-                true
-            }
-        if(locallyHandled) {
-            synchronized(lock) {
-                turns.addLast("user" to restored.take(800))
-                while(turns.size>12)turns.removeFirst()
-            }
-            return
-        }
+        // The voice provider may converse, but all tool selection and
+        // execution is routed through Nexa Chat's shared agent runtime.
         askModel(restored)
     }
 
@@ -298,27 +275,17 @@ internal class SarvamApiVoiceTransport(
             "Nexa Screen Assist is currently ENABLED on this phone."
             else "Nexa Screen Assist is currently DISABLED; request the owner enable it in Android Accessibility Settings."
         val prompt="You are Nexa, an Android personal voice assistant. "+capabilities+
-            " You support native, owner-requested screen reading, bounded scrolling,"+
-            " safe grounded icon/label taps and verified launcher app requests."+
-            " Android grants and owner-review settings still control execution."+
-            " Do not say an approval dialog is open unless an actual native tool result says so."+
-            " Never claim screen access, a changed page, an opened app or a sent message"+
-            " without verified native evidence. Call and message delivery tools are NOT"+
-            " integrated in this live mode: do not claim you can directly place calls,"+
-            " answer incoming calls or send WhatsApp messages. However Nexa can"+
-            " prepare a reviewed draft and, after the owner's separate approval,"+
-            " fill one verified empty message input or named text box on Android."+
-            " Never claim generic typing is impossible; request exact text and"+
-            " a named target field, then direct the owner to Nexa Tools review."+
-            " Nexa can open a user-requested WhatsApp chat only after grounding"+
-            " a unique visible row and verifying the conversation header."+
-            " These local actions never send a message. Avoid asking the owner to repeat"+
-            " information already present in their current conversation; ask only"+
-            " when the recipient, messaging channel or intent is genuinely ambiguous."
+            " Answer ordinary conversation naturally. When the owner requests an action"+
+            " or connected data, call delegate_to_agent. Nexa Chat will receive the exact"+
+            " owner transcript and use its registered tools, Android checks, ACA identity"+
+            " and approval workflow. Do not execute tools, invent tool results, or claim"+
+            " an action succeeded from this voice session. The delegation function has"+
+            " no arguments: never paraphrase or replace the owner's request. The Chat"+
+            " agent will ask for clarification or approval when needed."
         val body=JSONObject().put("model",CHAT_MODEL).put("max_tokens",230)
             .put("messages",JSONArray().put(JSONObject().put("role","system")
                 .put("content",prompt)))
-            .put("tools",NexaSarvamActionTools.definitions())
+            .put("tools",NexaAgentChatDelegateTool.chatCompletionsDefinitions())
             .put("tool_choice","auto")
         synchronized(lock) {
             turns.addLast("user" to text.take(800))
@@ -332,10 +299,8 @@ internal class SarvamApiVoiceTransport(
     }
 
     /**
-     * A real function-call→native execution→tool result→model reply loop.
-     * One read-only tool per owner utterance; no autonomous UI action.
-     * A model-proposed name and arguments are untrusted and validated against
-     * NexaSarvamReadTools. The owner-approved app route is kept separate.
+     * Tool calls are a delegation signal only. The provider cannot execute a
+     * native tool or supply replacement arguments for the owner's request.
      */
     private fun completeModelTurn(turn:Int, body:JSONObject, round:Int, ownerUtterance:String) {
         if(!running || turn!=generation.get() || round>4)return
@@ -402,28 +367,19 @@ internal class SarvamApiVoiceTransport(
                             speak("That tool request was not valid.")
                             return
                         }
-                        if(NexaSarvamActionTools.isAction(name)){
-                            if(!NexaSarvamActionTools.ownerRequested(name,args,ownerUtterance)){
-                                resumeModelAfterTool(turn,round,body,tool!!,id,
-                                    ownerUtterance,"Rejected: the owner did not request that operation.")
+                        if(name==NexaAgentChatDelegateTool.NAME) {
+                            if(args.isNotBlank() && args.trim()!="{}") {
+                                speak("The Nexa Chat handoff request was invalid. No action was performed.")
                                 return
                             }
-                            val pending=PendingModelTool(turn,round,id,JSONObject(body.toString()),
-                                JSONObject(tool!!.toString()),ownerUtterance)
-                            synchronized(lock){pendingModelTool=pending}
                             val accepted=try {
-                                callbacks.requestNativeTool(name,args,id,ownerUtterance)
+                                callbacks.delegateAgentTask(ownerUtterance)
                             }catch (_:Exception){false}
-                            if(!accepted) {
-                                synchronized(lock){if(pendingModelTool===pending)
-                                    pendingModelTool=null}
-                                resumeModelAfterTool(turn,round,body,tool,id,
-                                    ownerUtterance,"Rejected: native permission review unavailable.")
-                            }
+                            if(!accepted)
+                                speak("Nexa Chat could not accept that request. Nothing was performed; open Chat and retry.")
                             return
                         }
-                        val result=NexaSarvamReadTools.execute(context,name,args,ownerUtterance)
-                        resumeModelAfterTool(turn,round,body,tool!!,id,ownerUtterance,result)
+                        speak("That voice tool is unavailable. No action was performed.")
                         return
                     }
                     val answer=message.optString("content").trim()
@@ -443,58 +399,6 @@ internal class SarvamApiVoiceTransport(
                 }
             }
         })
-    }
-
-    /** Resume only the exact outstanding Sarvam function call after Android's
-     * owner review. This is deliberately not a permission grant.
-     */
-    fun completeNativeTool(callId:String,result:String) {
-        val pending=synchronized(lock){
-            val req=pendingModelTool
-            if(req==null || req.callId!=callId || req.turn!=generation.get() ||
-                !running)null
-            else {pendingModelTool=null;req}
-        } ?: return
-        NexaConversationDb.append(context,sessionId,"tool","sarvam-api","tool",
-            result.take(500))
-        resumeModelAfterTool(pending.turn,pending.round,pending.body,pending.tool,
-            pending.callId,pending.ownerUtterance,result.take(500))
-    }
-    private fun resumeModelAfterTool(turn:Int,round:Int,body:JSONObject,
-                                     tool:JSONObject,callId:String,
-                                     ownerUtterance:String,result:String) {
-        if(!running || turn!=generation.get())return
-        val next=JSONObject(body.toString())
-        val history=next.getJSONArray("messages")
-        history.put(JSONObject().put("role","assistant")
-            .put("content",JSONObject.NULL)
-            .put("tool_calls",JSONArray().put(tool)))
-        history.put(JSONObject().put("role","tool")
-            .put("tool_call_id",callId)
-            .put("content",result.take(500)))
-        // Android dispatch acceptance alone is not an observation of a
-        // changed app/screen. Never let the model chain more actions after
-        // denied, uncertain or unverified side-effect results.
-        val verifiedObservation=result.startsWith("Visible screen labels") ||
-            result.startsWith("Visible controls") ||
-            result.startsWith("Installed launcher apps") ||
-            result.startsWith("Verified foreground package")
-        if(!verifiedObservation){
-            next.remove("tools")
-            next.remove("tool_choice")
-        }
-        completeModelTurn(turn,next,round+1,ownerUtterance)
-    }
-    /** A verified Android owner-approval result, never provider-invented. */
-    fun toolResult(result:String) {
-        if(!running) return
-        val safe=result.take(300)
-        NexaConversationDb.append(context,sessionId,"tool","sarvam-api","tool",safe)
-        synchronized(lock){
-            turns.addLast("assistant" to safe)
-            while(turns.size>12)turns.removeFirst()
-        }
-        speak(safe)
     }
 
     fun sendAudio(pcm:ByteArray):Boolean {

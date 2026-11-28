@@ -36,22 +36,18 @@ test('floating Chat input preserves exact task text from keyboard auto-correctio
     'the composer must not request capitalization or auto-correction');
 });
 
-test('local commands use a closed allowlist and do not grant the AI arbitrary device authority',()=>{
+test('floating overlay exposes status while tool requests use shared Chat',()=>{
   assert.match(commands,/internal object NexaOverlayCommands/);
-  assert.match(commands,/when \(text\)/);
+  assert.match(commands,/fun status\(context: Context\)/);
   assert.match(commands,/PackageManager\.PERMISSION_GRANTED/);
-  assert.match(commands,/NexaTaskCoordinator\.executeOwnerDeviceRead/);
-  assert.match(commands,/NexaTaskCoordinator\.executeOwnerReadOnlyPlan/);
+  assert.doesNotMatch(commands,/fun handle\(|when \(text\)|executeOwnerDeviceRead|executeOwnerReadOnlyPlan|dispatchOwnerApprovedAppLaunch/);
+  assert.match(overlay,/sendSharedChat\(input\.text\.toString\(\)\)/);
   assert.match(read(path+'NexaTaskNativeRead.kt'),/NexaPhoneVoiceTools\.deviceFacts/);
   assert.match(read(path+'NexaPhoneVoiceTools.kt'),/BatteryManager\.BATTERY_PROPERTY_CAPACITY/);
-  assert.match(commands,/com\.github\.android/);
-  assert.match(commands,/com\.whatsapp/);
-  assert.match(commands,/LauncherNavigationState\.begin/);
-  assert.match(commands,/Open full Nexa Tools/);
-  assert.match(commands,/Not sent/);
   for (const forbidden of [/Runtime\.getRuntime/,/ProcessBuilder/,/exec\(/,
        /sendTextMessage/,/SmsManager/,/ClipboardManager/,/dispatchGesture\(/,
-       /performGlobalAction\(/,/startRecording\(/,/MediaRecorder\(/]) {
+       /performGlobalAction\(/,/startRecording\(/,/MediaRecorder\(/,
+       /startActivity\(/]) {
     assert.doesNotMatch(commands,forbidden);
   }
   assert.doesNotMatch(overlay,/HttpURLConnection|WebSocket|OkHttpClient/);
@@ -88,9 +84,7 @@ test('overlay remains non-modal, draggable, collapsible, and bounded in size and
 test('privacy and background settings are system-owned, not self-granted',()=>{
   assert.match(commands,/PowerManager/);
   assert.match(commands,/isIgnoringBatteryOptimizations/);
-  assert.ok(commands.includes('Settings.ACTION_APPLICATION_DETAILS_SETTINGS'));
-  assert.ok(commands.includes('Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS'));
-  assert.match(commands,/Only you can change system permissions/);
+  assert.match(read(path+'NexaSetupModule.kt'),/Settings\.ACTION_APPLICATION_DETAILS_SETTINGS/);
   assert.ok(overlay.includes('button("App permissions")'));
   assert.ok(overlay.includes('button("Battery settings")'));
   assert.doesNotMatch(overlay,/REQUEST_IGNORE_BATTERY_OPTIMIZATIONS/);
@@ -101,7 +95,8 @@ test('owner tapped voice opens an existing system assistant session, not arbitra
   assert.ok(assistant.includes('fun showFromOwnerTap(): Boolean'));
   assert.ok(assistant.includes('requestSession("nexa_overlay_tap")'));
   assert.ok(assistant.includes('args?.getBoolean("nexa_overlay_tap") == true'));
-  assert.ok(assistant.includes('NexaOverlayCommands.handle(app, command, "assistant-role")'));
+  assert.ok(assistant.includes('openChatForRequest(request)'));
+  assert.ok(!assistant.includes('NexaOverlayCommands.handle'));
   assert.ok(assistant.includes('listenOneDeviceCommand()'));
   assert.ok(overlay.includes('Talk to Nexa · one device command'));
   assert.ok(overlay.includes('NexaAssistantService.showFromOwnerTap()'));
@@ -114,12 +109,11 @@ test('owner tapped voice opens an existing system assistant session, not arbitra
   assert.doesNotMatch(assistant,/sendTextMessage|SmsManager|Runtime\.getRuntime\(\)/);
 });
 
-test('polite Brave requests and compact Nexa icon remain restricted to explicit app launch',()=>{
+test('external app requests remain model-selected and native allowlisted',()=>{
   const manifest=read('apps/mobile/android/app/src/main/AndroidManifest.xml');
   assert.match(manifest,/com\.brave\.browser/);
-  assert.match(commands,/can you please /);
-  assert.match(commands,/open my brave app/);
-  assert.match(commands,/com\.brave\.browser/);
+  assert.match(read(path+'NexaLiveToolPolicy.kt'),/request_open_app/);
+  assert.match(read(path+'NexaOverlayChatRelay.kt'),/device\.open_app/);
   assert.match(overlay,/R\.drawable\.ic_nexa_assistant/);
   assert.match(overlay,/ImageView\(this\)/);
   assert.doesNotMatch(commands,/QUERY_ALL_PACKAGES|Runtime\.getRuntime/);

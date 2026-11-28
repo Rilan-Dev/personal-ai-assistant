@@ -1,5 +1,7 @@
 # Nexa–ACA Canonical Business Parity Implementation Plan
 
+**Historical plan note (2026-11-26):** the original read-only first-release boundary is superseded for supported business operations. Nexa now routes explicit ACA writes to the shared server tool loop, where ACA policy and the existing approval workflows decide what may run. Mixed Android-screen and ACA requests remain separated.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Make Nexa Chat and floating overlay use the same ACA user, organization, agent configuration, business records, and complete business-turn orchestration as ACA web Chat, with Development-only read-only parity as the first release.

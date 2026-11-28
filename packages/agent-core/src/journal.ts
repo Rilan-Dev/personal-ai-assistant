@@ -11,11 +11,16 @@ import type { ToolCall, ToolOutcome } from "../../agent-contracts/src/index.ts";
  */
 export type ObservedAction = { call: ToolCall; outcome: ToolOutcome };
 export type SessionStatus =
-  | "running" | "awaiting_approval" | "completed" | "blocked" | "failed" | "cancelled";
+  | "running" | "awaiting_approval" | "completed" | "blocked" | "failed" | "cancelled"
+  | "outcome_unknown" | "outcome_unknown_dismissed";
 export type SessionCheckpoint = {
-  version: 1;
+  /** Version 2 persists the exact call before claiming/dispatching it. */
+  version: 1 | 2;
   sessionId: string;
   request: string;
+  /** Conversation/provider scope used to construct the original model context. */
+  conversationId?: string;
+  providerId?: string;
   status: SessionStatus;
   observations: ObservedAction[];
   pendingCall?: ToolCall;

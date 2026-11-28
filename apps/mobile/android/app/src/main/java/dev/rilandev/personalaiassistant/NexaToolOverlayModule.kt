@@ -54,12 +54,25 @@ internal object NexaVoiceDraftState {
 /** Explicit owner actions, not part of the AI provider tool registry. */
 class NexaToolOverlayModule(private val context: ReactApplicationContext) :
     ReactContextBaseJavaModule(context) {
-    init { NexaOverlayChatRelay.attach(context) }
+    init {
+        NexaOverlayChatRelay.attach(context)
+        NexaAssistantChatHandoff.attach(context)
+    }
     override fun getName() = "PAANexaToolOverlay"
 
     override fun invalidate() {
         NexaOverlayChatRelay.detach(context)
+        NexaAssistantChatHandoff.detach(context)
         super.invalidate()
+    }
+
+    @ReactMethod fun markAssistantChatListenerReady(p:Promise) {
+        NexaAssistantChatHandoff.markListenerReady()
+        p.resolve(true)
+    }
+
+    @ReactMethod fun acknowledgeAssistantChatRequest(id:String,p:Promise) {
+        p.resolve(NexaAssistantChatHandoff.acknowledge(id))
     }
 
     /** Same Chat engine response, correlated to one still-live overlay input.

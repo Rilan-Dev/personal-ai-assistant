@@ -41,6 +41,7 @@ export function isSafeSharedOverlayActionSummary(summary:string):boolean {
     case "device.open_app":
       return hasKeys("app")&&app(input.app);
     case "device.visible_controls":
+    case "device.inspect_home_apps":
     case "device.open_notification_shade":
       return hasKeys();
     case "screen.scroll":

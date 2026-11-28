@@ -148,8 +148,6 @@ android {
             }
         }
 
-        // Planned task execution remains disabled in all normal APKs.
-        buildConfigField "boolean", "NEXA_REVIEWED_READ_PLAN_ENABLED", "false"
         buildConfigField "String", "NEXA_ACA_API_ORIGIN", "\"${acaApiOrigin}\""
         // Keep offline and Metro-backed QA builds on the same .debug package.
         buildConfigField "boolean", "PAA_USE_EMBEDDED_JS_BUNDLE", "${useEmbeddedDebugBundle}"
@@ -180,9 +178,6 @@ android {
             // Keep all Development and physical QA sessions on one app. The
             // release application ID remains unchanged.
             applicationIdSuffix '.debug'
-            // Development-only: reviewed, low-risk native reads require an
-            // explicit owner Run press. Production release stays disabled.
-            buildConfigField "boolean", "NEXA_REVIEWED_READ_PLAN_ENABLED", "true"
             signingConfig signingConfigs.debug
         }
         release {

@@ -6,6 +6,12 @@ import type { DurableActionJournal, SessionCheckpoint, SessionStatus, ObservedAc
 export interface ToolExecutionContext {
   readonly signal?: AbortSignal;
   readonly sessionId: string;
+  /** Host-bound local transcript identity; distinct from the run/journal ID. */
+  readonly conversationId?: string;
+  /** Host-bound provider identity for local, provider-scoped context tools. */
+  readonly providerId?: string;
+  /** Current owner input, supplied by the host for transcript-boundary checks. */
+  readonly currentRequest?: string;
   /** Android verifies the exact claimed owner-review step before dispatch. */
   readonly callId?: string;
   readonly approvalFingerprint?: string;
@@ -20,6 +26,10 @@ export interface Planner {
 export interface RunOptions {
   request: string;
   sessionId: string;
+  /** Local transcript identity when a registered tool needs chat history. */
+  conversationId?: string;
+  /** Provider identity associated with this run's owner-provided transcript. */
+  providerId?: string;
   grantedCapabilities: ReadonlySet<Capability>;
   /** @deprecated Bare fingerprints cannot authorize execution. */
   approvedFingerprints?: ReadonlySet<string>;
@@ -118,8 +128,9 @@ export class ToolRegistry {
   }
   get(id: string): Tool | undefined { return this.tools.get(id); }
   describe(): readonly ToolMetadata[] {
-    return [...this.tools.values()].map(({ id, description, risk, capabilities, hasExternalSideEffect }) => ({
-      id, description, risk, capabilities: [...capabilities], hasExternalSideEffect
+    return [...this.tools.values()].map(({ id, description, risk, capabilities, hasExternalSideEffect, inputSchema }) => ({
+      id, description, risk, capabilities: [...capabilities], hasExternalSideEffect,
+      ...(inputSchema ? {inputSchema} : {})
     }));
   }
 }
@@ -139,13 +150,14 @@ export class AgentHarness {
     const processedCalls = new Set<string>();
     const journal = options.journal;
     let checkpoint: SessionCheckpoint = {
-      version: 1, sessionId: options.sessionId, request: options.request,
+      version: 2, sessionId: options.sessionId, request: options.request,
+      conversationId:options.conversationId,providerId:options.providerId,
       observations: [], status: "running", updatedAt: Date.now()
     };
     const save = async (status: SessionStatus, pendingCall?: ToolCall) => {
       if (!journal) return;
       const checkpointObservations=options.checkpointObservations?.(observations)??observations;
-      checkpoint = { ...checkpoint, observations: [...checkpointObservations], status,
+      checkpoint = { ...checkpoint, version:2, observations: [...checkpointObservations], status,
         updatedAt: Date.now(), pendingCall };
       await journal.saveSession(checkpoint);
     };
@@ -154,11 +166,29 @@ export class AgentHarness {
       try { await save(status); } catch { /* Never retry an already claimed action. */ }
       return { status, reason, trace };
     };
+    const uncertainAction = async (call:ToolCall,reason:string):Promise<AgentRunResult> => {
+      emit({type:"stopped",reason});
+      // Preserve the exact call until its outcome is reconciled. If this write
+      // fails, the prior running+pendingCall checkpoint still fails closed.
+      try { await save("outcome_unknown",call); } catch { /* Keep the older in-flight marker. */ }
+      return {status:"blocked",reason,trace};
+    };
     try {
       if (journal && options.resume) {
         const previous = await journal.loadSession(options.sessionId);
-        if (!previous || previous.version !== 1 || previous.request !== options.request)
+        if (!previous || ![1,2].includes(previous.version) || previous.request !== options.request)
           return { status: "blocked", reason: "No matching resumable session", trace };
+        if(previous.status==="outcome_unknown_dismissed")
+          return {status:"blocked",reason:"Saved task was dismissed and cannot be resumed",trace};
+        const outcomeMayBeUnknown=previous.status==="outcome_unknown"||
+          previous.status==="running"&&(previous.version===1||previous.pendingCall!==undefined);
+        if(outcomeMayBeUnknown){
+          const uncertain:SessionCheckpoint={...previous,version:2,status:"outcome_unknown",updatedAt:Date.now()};
+          try{await journal.saveSession(uncertain);}catch{/* The old running marker still fails closed on every resume. */}
+          const reason="A tool may have started before the interruption. Its outcome is unknown; check its status before retrying. No action was repeated.";
+          emit({type:"stopped",reason});
+          return {status:"blocked",reason,trace};
+        }
         if (!["running", "awaiting_approval"].includes(previous.status))
           return { status: "blocked", reason: "Session already finalized", trace };
         if (!Array.isArray(previous.observations) || previous.observations.length > 32)
@@ -171,7 +201,7 @@ export class AgentHarness {
           // the same approval, so the journal remains the only authority.
           resumePendingCall = previous.pendingCall;
         }
-        checkpoint = previous;
+        checkpoint = { ...previous, version:2 };
         observations = [...previous.observations];
         observations.forEach(o => processedCalls.add(o.call.callId));
       } else if (journal) {
@@ -193,6 +223,7 @@ export class AgentHarness {
         } else decision = await this.planner.next(options.request, observations, options.signal);
       }
       catch (error) {
+        if (options.signal?.aborted) return failed("cancelled", "Cancelled by user");
         const raw=error instanceof Error?error.message:"";
         const code=/^(?:AUTH_FAILED|RATE_LIMIT|MODEL_NOT_FOUND|PROVIDER_UNAVAILABLE|INVALID_RESPONSE|NETWORK_OR_TIMEOUT|PROVIDER_HTTP_\d{3})$/.test(raw)
           ?raw:null;
@@ -228,23 +259,35 @@ export class AgentHarness {
         try {
           if (requiresApproval) {
             if (!await journal.prepareApproval(options.sessionId, call.callId, fingerprint))
-              return failed("blocked", "Action already claimed or approval changed");
+              return uncertainAction(call,"A previous attempt for this action may have started. Its outcome is unknown; check the target app or service before retrying. No action was repeated.");
             await save("awaiting_approval", call);
           }
+          // Persist the exact in-flight identity before claiming it. If the
+          // process stops before its result is committed, recovery must treat
+          // the call as uncertain instead of asking the model to recreate it.
+          await save("running",call);
           // Atomically journal BEFORE dispatch. False means unapproved or already attempted.
           if (!await journal.claimAction(options.sessionId, call.callId, fingerprint, requiresApproval)) {
             if (requiresApproval) {
+              // A false claim means no dispatch occurred; keep the exact call
+              // in the durable approval checkpoint for owner review.
+              await save("awaiting_approval",call);
               emit({ type: "approval_required", call });
               return { status: "awaiting_approval", call, fingerprint, trace };
             }
-            return failed("blocked", "Action already reserved or outcome uncertain; replay forbidden");
+            return uncertainAction(call,"A previous attempt for this action may have started. Its outcome is unknown; check the target app or service before retrying. No action was repeated.");
           }
-          await save("running");
+          // Keep pendingCall until the tool outcome and observation are saved.
+          // Clearing it here would let a process death after claim replay the
+          // model plan with a fresh call ID.
         } catch { return failed("blocked", "Could not reserve action securely; no replay allowed"); }
       }
       emit({ type: "executing", call });
       let outcome: ToolOutcome;
-      try { outcome = await tool.execute(call.input, { signal: options.signal, sessionId: options.sessionId,
+      try { outcome = await tool.execute(call.input, { signal: options.signal,
+        sessionId: options.sessionId, conversationId: options.conversationId,
+        providerId: options.providerId,
+        currentRequest: options.request,
         callId: call.callId, approvalFingerprint: fingerprint }); }
       catch (error) {
         const code = error && typeof error === "object" && "code" in error &&
@@ -258,15 +301,16 @@ export class AgentHarness {
       if (journal) {
         try { await journal.finishAction(options.sessionId, call.callId,
           options.signal?.aborted === true || outcome.status === "error"); }
-        catch { return failed("failed", "Action outcome uncertain; replay forbidden"); }
+        catch { return uncertainAction(call,"A tool may have completed before Nexa stopped. Its outcome is unknown; check the target app or service before retrying. No action was repeated."); }
       }
-      if (options.signal?.aborted) return failed("cancelled", "Cancelled; action outcome may be uncertain");
+      if (options.signal?.aborted) return uncertainAction(call,"A tool may have completed before Nexa stopped. Its outcome is unknown; check the target app or service before retrying. No action was repeated.");
+      if (outcome.status === "error")
+        return uncertainAction(call,"A tool reported an uncertain result. Check the target app or service before retrying. No action was repeated.");
       emit({ type: "tool_result", callId: call.callId, outcome });
       observations.push({ call, outcome });
       try { await save("running"); }
       catch { return failed("failed", "Could not persist observation; replay forbidden"); }
       if (outcome.status === "blocked") return failed("blocked", outcome.reason);
-      if (outcome.status === "error") return failed("failed", outcome.message);
     }
     return failed("failed", "Action budget exhausted");
   }

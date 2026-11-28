@@ -14,6 +14,7 @@ export type AcaSession = {
 export type AcaOrganization = {
   id: string; name: string; role: string;
   agents: Array<{id:string;name:string}>;
+  features?: {personalMemory:boolean};
 };
 type NativeAcaVault = {
   saveAcaSession(payload:string):Promise<boolean>;
@@ -136,7 +137,9 @@ export async function acaTargets(session:AcaSession):Promise<AcaOrganization[]> 
   if (!Array.isArray(response.organizations))throw new Error("Invalid ACA organization response.");
   return response.organizations.filter(o=>typeof o.id==="string"&&optionalUuid.test(o.id)&&o.id.length===36&&
     typeof o.name==="string"&&Array.isArray(o.agents) &&
-    o.agents.every(a=>typeof a.id==="string"&&a.id.length===36&&optionalUuid.test(a.id)&&typeof a.name==="string"));
+    o.agents.every(a=>typeof a.id==="string"&&a.id.length===36&&optionalUuid.test(a.id)&&typeof a.name==="string"))
+    .map(org=>({...org,...(org.features&&typeof org.features.personalMemory==="boolean"
+      ?{features:{personalMemory:org.features.personalMemory}}:{})}));
 }
 
 /** Selection is accepted only when the current server-side org/agent picker

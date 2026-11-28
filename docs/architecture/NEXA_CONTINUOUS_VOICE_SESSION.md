@@ -9,17 +9,21 @@ releases the microphone and opens Android's user-selected
 bottom of the current screen instead of filling the display with six
 oversized buttons.
 
-**Default offline mode:** `NexaVoiceSession` owns a bounded multi-turn
-interaction (up to 16 local tool requests). Each individual Android
-`SpeechRecognizer` call is only a single recognition turn. After each
-successful recognition, the session calls `NexaOverlayCommands.handle()`,
-reports the actual result, optionally reads a short result through Android
-`TextToSpeech`, and starts a new recognition turn. A 18-second silence
-window, recognition timeout, explicit stop/goodbye, app navigation or the
-turn budget ends the interaction. On hide, the session cancels recognition,
-shuts down TTS, releases the mic and asks the previously armed detector to
-resume. A missing offline speech engine remains a detectable blocker, not
-a justification for recording secretly or transmitting audio without consent.
+**Default offline mode:** NexaAssistantService owns a bounded multi-turn
+speech-recognition session. Each individual Android SpeechRecognizer call is
+one recognition turn. Stop and goodbye end the session locally; explicit task
+requests may enter owner review without executing. Other recognized speech is
+handed to Nexa Chat, where the selected provider chooses registered tools and
+the normal Android or ACA authorization path applies. The retired
+NexaOverlayCommands.handle phrase executor and raw owner-read bridge are
+removed; the floating overlay keeps a read-only status display.
+androidToolOutcomeFormatter only formats results after a model-selected tool
+call; it cannot dispatch an action. A silence
+window, recognition timeout, app navigation or the turn budget ends the
+interaction. On hide, the session cancels recognition, shuts down TTS, releases
+the mic and asks the previously armed detector to resume. A missing/offline
+speech engine remains a detectable blocker, not a justification for recording
+secretly or transmitting audio without consent.
 
 **Opted-in managed live STS:** Existing OpenAI or Sarvam voice sessions are
 only started automatically after a previously saved owner preference and
@@ -31,42 +35,37 @@ local speech-activity idle check stops the live call and returns to wake
 listening. Noise can prevent an idle detection. A hard session cap still
 applies.
 
-## Live tool calls and outcomes
+## Live voice delegation and outcomes
 
-For **OpenAI Realtime only**, the Android live voice service advertises
-three function tools: get_device_status, get_battery_level and
-request_open_app. When a model returns a function_call item in
-response.done, the native `NexaLiveToolPolicy` strictly validates the
-arguments, de-duplicates call IDs, enforces a 12-call budget, and executes
-only its allowlist. Battery/status are read-only.
+The continuous voice service is conversational. OpenAI Realtime and the
+Sarvam API voice transport can expose only the no-argument
+`delegate_to_agent` function. When the model selects it, Android forwards the
+exact recent owner transcript to Nexa Chat; provider-supplied tool arguments
+cannot replace or expand that request. Unknown function calls are rejected.
+The voice session stops after Chat accepts the handoff, and the owner reviews
+progress and any approvals in the Chat UI.
 
-Brave, GitHub and WhatsApp launches are proposals, not automatic actions:
-the model's request sets a pending approval; the visible assistant plate
-offers **Approve app** and **Deny**. The actual launcher intent is only
-dispatched after explicit approval; the reported result never claims the
-target UI was independently verified. The service sends a function_call_output
-item back to the same provider session followed by response.create, allowing
-the model to speak the result or request another permitted tool.
+The voice service has no local `PendingAppTool` executor, native approval
+dispatcher, compound-device workflow, or provider tool-result resume path.
+Android device operations run through the model-selected registered Android
+tools in Nexa Chat. ACA integrations and MCP calls run through the shared ACA
+registry and current actor/agent authorization. Provider credentials for ACA
+connectors stay on the server. The old Voice approval card, result display and
+native approval APIs are removed; owner approvals appear in Chat.
 
-The TypeScript `AgentHarness` still implements its own journal,
-permissions and approval semantics in the full application. This native
-Realtime function gateway does NOT silently run that full agent harness,
-does NOT send WhatsApp messages, run arbitrary commands, grant
-Accessibility permissions, read screens, or control other applications.
-The Sarvam managed transport currently processes audio only and exposes
-no application-level tool callbacks; therefore we must not claim the same
-tool execution for Sarvam STS.
+The Sarvam managed audio transport has no structured tool-call contract, so
+it remains conversational and directs action requests to Nexa Chat. It must
+not claim that it ran a tool or completed an action.
 
 ## Verification gates
 
-- Source/TypeScript tests and regression checks for continuous turns and
-  bounded function tool loops
-- Android native emulator instrumentation for tool policy, allowlists,
-  malformed input, durable silence boundaries, assistant role/services
+- Source/TypeScript checks for transcript handoff and registered tool loops
+- Android native emulator checks for voice handoff, unknown function-call
+  rejection, interruption, bounded silence, assistant role/services
 - Signed release APK build and signing-key identity verification
 - Physical phone: compact assistant plate geometry, one-utterance STT/TTS
-  reliability, two or more sequential commands, API provider response,
-  explicit approval/denial, 45s idle return, repeated Hey Nexa invocations,
+  reliability, Chat handoff and tool timeline, interruption, 45s idle return,
+  repeated Hey Nexa invocations,
   permission revocation, app update, battery and reboot behavior
 
 Android restrictions and OEM microphone policies remain in force. A voice

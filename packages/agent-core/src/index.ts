@@ -2,16 +2,14 @@ export { ToolRegistry, AgentHarness, approvalFingerprint } from "./runtime.ts";
 export type { Tool, Planner, RunOptions, AgentRunResult, ToolExecutionContext } from "./runtime.ts";
 export {parsePowerShellRequest,isPowerShellToolAllowed,getPowerShellToolMetadata,requiresPowerShellConfirmation} from "./nexa-powershell-control.ts";
 export type {PowerShellRequest,PowerShellToolMetadata} from "./nexa-powershell-control.ts";
-export { createDemoTools, demoPlanner } from "./demo.ts";
-export { androidIntentPlanner } from "./android-planner.ts";
 export { createRemotePlanner, validateAgentEndpoint } from "./remote-planner.ts";
 export type { RemotePlannerConfig } from "./remote-planner.ts";
 
 export { InMemoryActionJournal } from "./journal.ts";
 export type { DurableActionJournal, SessionCheckpoint, SessionStatus } from "./journal.ts";
 
-export { PROVIDERS, DIRECT_TOOL_IDS, validateProviderSettings, createDirectProviderPlanner, testDirectProvider } from "./direct-provider.ts";
-export type { DirectProviderId, DirectProviderSettings, DirectProviderOptions } from "./direct-provider.ts";
+export { PROVIDERS, DIRECT_TOOL_IDS, validateProviderSettings, createDirectProviderPlanner, testDirectProvider, summarizeLocalConversationContext } from "./direct-provider.ts";
+export type { DirectProviderId, DirectProviderSettings, DirectProviderOptions, LocalConversationSummary, LocalConversationSummaryEntry } from "./direct-provider.ts";
 
 export {parseReviewedWhatsAppIntent} from "./owner-intents.ts";
 export {parseMessageRequest, decideMessageApp, recipientMemoryKey} from "./message-routing.ts";
@@ -43,7 +41,10 @@ export type {ReviewedTextEntry} from './text-entry-intent.ts';
 export {normalizePlannerTaskDecision,normalizeMultiStepPlannerProposal,createTaskAdmissionPlanner} from "./task-admission.ts";
 export type {TrustedPlannerTaskContext,TaskAdmissionPlannerOptions} from "./task-admission.ts";
 
-export {parseOwnerMultiToolRequest,evidenceForOwnerStep,createOwnerSequentialPlanner} from './owner-sequence.ts';
+export {parseOwnerMultiToolRequest,exactOwnerSequenceStep,evidenceForOwnerStep,createOwnerSequentialPlanner} from './owner-sequence.ts';
+export {createNativeFactPlanPlanner} from './native-fact-plan.ts';
+export {createNativeHomeInspectionPlanner} from './native-home-inspection.ts';
+export {createNativeOwnerIntentPlanner} from './native-intent.ts';
 
 export {withTrustedOwnerNavigation} from './trusted-navigation.ts';
 export {withFullAccessApprovals,requiresExplicitOutboundReview} from './full-access.ts';

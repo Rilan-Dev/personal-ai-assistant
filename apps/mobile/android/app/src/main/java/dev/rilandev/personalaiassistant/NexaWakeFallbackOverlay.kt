@@ -64,7 +64,6 @@ internal class NexaWakeFallbackOverlay(
     private var speech: TextToSpeech? = null
     private var speechReady = false
     private var outputId = ""
-    private var approvalRow: LinearLayout? = null
     private var providerManaged = false
     private var providerEverListening = false
     private var providerStartedAt = 0L
@@ -73,18 +72,9 @@ internal class NexaWakeFallbackOverlay(
             if (!active || !providerManaged) return
             val current = RealtimeVoiceService.status
             if (current == "listening") providerEverListening = true
-            val approval = RealtimeVoiceService.pendingApprovalSummary
-            approvalRow?.visibility = if (approval != null) View.VISIBLE else View.GONE
-            // Owner approval must be visible even when the voice dock was
-            // previously collapsed; never auto-approve a model request.
-            if (approval != null) showDetail(true)
             val statusMessage = when {
-                approval != null -> approval
                 current == "connecting" -> "Connecting to your live AI provider…"
-                current == "listening" ->
-                    if (RealtimeVoiceService.lastToolResult.isNotBlank())
-                        "Tool result · " + RealtimeVoiceService.lastToolResult.take(140)
-                    else "Live Nexa is listening · speak naturally"
+                current == "listening" -> "Live Nexa is listening · speak naturally"
                 else -> RealtimeVoiceService.message.take(180)
             }
             showStatus(statusMessage)
@@ -130,9 +120,10 @@ internal class NexaWakeFallbackOverlay(
         fun action(text: String, run: () -> Unit) =
             NexaOverlayTheme.action(service, text, palette, run)
         fun quickCommand(command: String) {
-            val outcome = try { NexaOverlayCommands.handle(service, command) }
-                catch (_: Exception) { "Could not complete this local action" }
-            showStatus(outcome.take(220))
+            if(NexaAssistantChatHandoff.openChat(service,command)) {
+                showStatus("Opening Nexa Chat · using the shared assistant")
+                handler.postDelayed({finish("Request handed to Nexa Chat")},800L)
+            } else showStatus("Nexa Chat is busy or could not open. No action started.")
         }
         val shell = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
@@ -173,29 +164,6 @@ internal class NexaWakeFallbackOverlay(
         panel.addView(NexaOverlayTheme.label(service,
             "Screen access requires consent  ·  Actions need approval",
             palette, 11f, true))
-        approvalRow = LinearLayout(service).apply {
-            orientation = LinearLayout.HORIZONTAL
-            visibility = View.GONE
-            addView(action("Approve app") {
-                try {
-                    service.startService(Intent(service, RealtimeVoiceService::class.java)
-                        .setAction(RealtimeVoiceService.ACTION_APPROVE_TOOL))
-                } catch (_: Exception) { showStatus("Could not approve app action") }
-            }, LinearLayout.LayoutParams(0, px(48), 1f))
-            addView(action("Always allow safe") {
-                try {
-                    service.startService(Intent(service, RealtimeVoiceService::class.java)
-                        .setAction(RealtimeVoiceService.ACTION_APPROVE_ALWAYS_TOOL))
-                } catch (_: Exception) { showStatus("Could not save safe permission") }
-            }, LinearLayout.LayoutParams(0, px(48), 1f))
-            addView(action("Deny") {
-                try {
-                    service.startService(Intent(service, RealtimeVoiceService::class.java)
-                        .setAction(RealtimeVoiceService.ACTION_DENY_TOOL))
-                } catch (_: Exception) { showStatus("Could not deny app action") }
-            }, LinearLayout.LayoutParams(0, px(48), 1f))
-        }
-        approvalRow?.let { panel.addView(it) }
         shell.addView(panel)
         val dock = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -369,15 +337,10 @@ internal class NexaWakeFallbackOverlay(
                             return@post
                         }
                         turn++
-                        val answer = try { NexaOverlayCommands.handle(service, phrase) }
-                        catch (_: Exception) { "Unable to execute this command." }
-                        if (answer.startsWith("Launcher search started") ||
-                            answer.contains("launch requested") ||
-                            answer.startsWith("Android settings opened") ||
-                            answer.startsWith("WhatsApp review opened")) {
-                            showStatus(answer.take(220))
-                            handler.postDelayed({ finish("Action dispatched · return to Hey Nexa") }, 2000L)
-                        } else speak(answer)
+                        if(NexaAssistantChatHandoff.openChat(service,phrase)) {
+                            showStatus("Opening Nexa Chat · your request will use the shared assistant")
+                            handler.postDelayed({finish("Request handed to Nexa Chat")},800L)
+                        } else speak("Nexa Chat is busy or could not open. No action was performed.")
                     }
                 }
                 override fun onPartialResults(partialResults: Bundle?) {}
@@ -415,7 +378,6 @@ internal class NexaWakeFallbackOverlay(
         }
         providerManaged = false
         providerEverListening = false
-        approvalRow = null
         releaseRecognizer()
         outputId = ""
         try { speech?.stop(); speech?.shutdown() } catch (_: Exception) {}

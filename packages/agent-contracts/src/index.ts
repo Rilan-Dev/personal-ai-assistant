@@ -7,6 +7,13 @@ export type Capability =
 
 export type RiskLevel = "low" | "medium" | "high";
 export type ToolInput = Record<string, unknown>;
+/** JSON Schema exposed to a model as a proposal shape; host validation remains authoritative. */
+export type ToolInputSchema = {
+  type: "object";
+  properties: Readonly<Record<string, unknown>>;
+  required?: readonly string[];
+  additionalProperties?: boolean;
+};
 export type ToolCall = { callId: string; toolId: string; input: ToolInput };
 export type ToolMetadata = {
   id: string;
@@ -14,6 +21,8 @@ export type ToolMetadata = {
   capabilities: readonly Capability[];
   risk: RiskLevel;
   hasExternalSideEffect: boolean;
+  /** Optional model-visible input schema. This never replaces validateInput. */
+  inputSchema?: ToolInputSchema;
 };
 export type ToolOutcome =
   | { status: "success"; data: unknown }
@@ -25,13 +34,16 @@ export type PlannerDecision =
   | { type: "done"; response: string }
   | { type: "clarify"; question: string };
 export type AgentTraceEvent =
-  | { type: "planning"; iteration: number }
-  | { type: "executing"; call: ToolCall }
-  | { type: "tool_result"; callId: string; outcome: ToolOutcome }
+  | { type: "planning"; iteration: number; atMs?: number }
+  | { type: "executing"; call: ToolCall; atMs?: number }
+  | { type: "tool_result"; callId: string; outcome: ToolOutcome; atMs?: number }
   | { type: "approval_required"; call: ToolCall }
   | { type: "completed"; message: string }
   | { type: "stopped"; reason: string };
-export { requestAllowsNativeTool, isLaunchableAppLabel } from "./intent-policy.ts";
+export { requestAllowsNativeTool, requestAllowsNativeOwnerFactPlanTool,
+  parseNativeOwnerIntent,
+  parseNativeOwnerFactPlan, isLaunchableAppLabel } from "./intent-policy.ts";
+export type { NativeOwnerFactPlanStep, NativeOwnerIntent } from "./intent-policy.ts";
 
 export {iconSemanticFromLabel, parseScreenIconSnapshot} from './screen-icons.ts';
 export type {ScreenIconSnapshot, ScreenIcon, IconSemantic, IconRect, IconEvidence} from './screen-icons.ts';

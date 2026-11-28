@@ -36,21 +36,6 @@ class NexaTaskScreenObservationAndroidTest {
         return value.get() to error.get()
     }
 
-    @Test fun nativeOwnerIntentSelectsOnlyBoundedScreenObservation() {
-        for(goal in listOf("visible screen controls","inspect visible controls",
-            "what buttons are on my screen","show screen controls")) {
-            assertEquals("get_visible_controls",
-                NexaTaskCoordinator.classifyOwnerFact(goal))
-        }
-        assertNull(NexaTaskCoordinator.classifyOwnerFact(
-            "read the OTP from my bank app"))
-        assertNull(NexaTaskCoordinator.classifyOwnerFact(
-            "click on Send and take a screenshot"))
-        assertEquals(listOf("get_battery_level","get_visible_controls"),
-            NexaTaskCoordinator.classifyOwnerReadOnlyPlan(
-                "check battery and show screen controls"))
-    }
-
     @Test fun onlyShortNonsensitiveActionLabelsSurvive() {
         for(label in listOf("Search","Menu","Continue","Next","Open settings",
             "المزيد","அடுத்தது")) {

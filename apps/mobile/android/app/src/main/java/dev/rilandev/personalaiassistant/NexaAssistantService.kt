@@ -98,8 +98,6 @@ class NexaVoiceSessionService : VoiceInteractionSessionService() {
 internal class NexaVoiceSession(private val app: Context) : VoiceInteractionSession(app) {
     private val handler = Handler(Looper.getMainLooper())
     private var label: TextView? = null
-    private var approvalRow: LinearLayout? = null
-    private var approvalBanner: TextView? = null
     private var commandRecognizer: SpeechRecognizer? = null
     private var commandBusy = false
     private var commandFeedback: String? = null
@@ -129,21 +127,12 @@ internal class NexaVoiceSession(private val app: Context) : VoiceInteractionSess
     private var feedbackUntil = 0L
     private val refresh = object : Runnable {
         override fun run() {
-            val pending = RealtimeVoiceService.pendingApprovalSummary
-            approvalRow?.visibility = if (pending != null) View.VISIBLE else View.GONE
-            approvalBanner?.visibility = if (pending != null) View.VISIBLE else View.GONE
-            approvalBanner?.text = if (pending != null)
-                "APPROVAL REQUIRED · " + pending.take(180)
-                else ""
-            label?.text = if (RealtimeVoiceService.pendingApprovalSummary != null)
-                RealtimeVoiceService.pendingApprovalSummary else if (commandBusy) "Listening · tell me what to do…" else if
+            label?.text = if (commandBusy) "Listening · tell me what to do…" else if
                 (commandFeedback != null && SystemClock.elapsedRealtime() < feedbackUntil)
                 commandFeedback else if (localConversationActive)
                 "Nexa ready for your next command" else when (RealtimeVoiceService.status) {
                 "listening" -> if (RealtimeVoiceService.microphoneMuted)
                     "Nexa voice active · microphone muted"
-                    else if (RealtimeVoiceService.lastToolResult.isNotBlank())
-                    "Last tool result · " + RealtimeVoiceService.lastToolResult.take(130)
                     else "Nexa voice active · listening for your requests"
                 "connecting" -> "Connecting to the selected voice provider…"
                 "error" -> RealtimeVoiceService.message
@@ -193,46 +182,18 @@ internal class NexaVoiceSession(private val app: Context) : VoiceInteractionSess
             it.background = NexaOverlayTheme.inset(app, p)
             panel.addView(it)
         }
-        approvalBanner = NexaOverlayTheme.label(app,
-            "APPROVAL REQUIRED", p, 14f, true).also {
-            it.visibility = View.GONE
-            it.setPadding(pad, pad, pad, NexaOverlayTheme.dp(app, 4))
-            panel.addView(it)
-        }
-        approvalRow = row(
-            button("Approve once") {
-                try {
-                    app.startService(Intent(app, RealtimeVoiceService::class.java).apply {
-                        action = RealtimeVoiceService.ACTION_APPROVE_TOOL
-                    })
-                } catch (_: Exception) { feedback("Android blocked action approval") }
-            },
-            button("Always allow safe") {
-                try {
-                    app.startService(Intent(app, RealtimeVoiceService::class.java).apply {
-                        action = RealtimeVoiceService.ACTION_APPROVE_ALWAYS_TOOL
-                    })
-                } catch (_: Exception) { feedback("Could not save safe permission") }
-            },
-            button("Deny") {
-                try {
-                    app.startService(Intent(app, RealtimeVoiceService::class.java).apply {
-                        action = RealtimeVoiceService.ACTION_DENY_TOOL
-                    })
-                } catch (_: Exception) { feedback("Could not reject pending action") }
-            }
-        )
-        approvalRow?.visibility = View.GONE
-        approvalRow?.let { panel.addView(it) }
         panel.addView(row(
             button("Battery") {
-                feedback(NexaOverlayCommands.handle(app, "battery", "assistant-role").take(250))
+                if(!openChatForRequest("battery"))
+                    feedback("Nexa Chat is busy or could not open. No action was performed.")
             },
             button("Check GitHub") {
-                feedback(NexaOverlayCommands.handle(app, "check github", "assistant-role").take(250))
+                if(!openChatForRequest("check github"))
+                    feedback("Nexa Chat is busy or could not open. No action was performed.")
             },
             button("Find app") {
-                feedback(NexaOverlayCommands.handle(app, "find my github app", "assistant-role").take(250))
+                if(!openChatForRequest("find my github app"))
+                    feedback("Nexa Chat is busy or could not open. No action was performed.")
             }
         ))
         panel.addView(NexaOverlayTheme.label(app,
@@ -522,17 +483,28 @@ internal class NexaVoiceSession(private val app: Context) : VoiceInteractionSess
             return
         }
         localTurnCount++
-        // Native spoken and overlay typed requests share the same restricted
-        // tool gateway. General LLM-generated actions never bypass approval.
-        val result = NexaOverlayCommands.handle(app, command, "assistant-role")
-        if (result.startsWith("Launcher search started") ||
-            result.contains("launch requested") ||
-            result.startsWith("Android settings opened") ||
-            result.startsWith("WhatsApp review opened")) {
-            localConversationActive = false
-            feedback(result)
-            handler.postDelayed({ hide() }, 900L)
-        } else replyAndListen(result)
+        val request=raw.trim().let { value ->
+            if(value.lowercase(Locale.ROOT).startsWith("hey nexa ")) value.substring(9).trim()
+            else value
+        }
+        if(request.isBlank()) {
+            replyAndListen("I did not hear a request. Tell Nexa what you need.")
+            return
+        }
+        if(!openChatForRequest(request))
+            replyAndListen("Nexa Chat is busy or could not open. No action was performed.")
+    }
+
+    private fun openChatForRequest(request:String):Boolean {
+        if(!NexaAssistantChatHandoff.openChat(app,request)) return false
+        localConversationActive=false
+        handler.removeCallbacks(silenceTimer)
+        cancelDeviceCommand()
+        outputSpeech?.stop()
+        outputUtterance=""
+        feedback("Opening Nexa Chat · your request will use the shared assistant")
+        handler.postDelayed({hide()},650L)
+        return true
     }
 
     private fun startOwnerVoice() {
@@ -571,7 +543,6 @@ internal class NexaVoiceSession(private val app: Context) : VoiceInteractionSess
         localConversationActive = false
         liveEverActive = false
         outputUtterance = ""
-        approvalRow?.visibility = View.GONE
         handler.removeCallbacks(silenceTimer)
         handler.removeCallbacks(refresh)
         handler.removeCallbacks(autoHide)
@@ -661,8 +632,6 @@ internal class NexaVoiceSession(private val app: Context) : VoiceInteractionSess
         cancelDeviceCommand()
         handler.removeCallbacks(refresh)
         label = null
-        approvalRow = null
-        approvalBanner = null
         super.onDestroy()
     }
 }

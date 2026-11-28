@@ -24,13 +24,6 @@ class NexaWakePersistenceAndroidTest {
         }
     }
 
-    @Test fun politeBraveCommandResolvesToAllowlistedAppOnly() {
-        val answer = NexaOverlayCommands.handle(ctx, "can you please open my brave app?")
-        assertTrue("Expected Brave-specific action, got: $answer", answer.contains("Brave"))
-        assertTrue(NexaOverlayCommands.handle(ctx, "send whatsapp message to mom").startsWith("Not sent."))
-        assertTrue(NexaOverlayCommands.handle(ctx, "erase all apps").contains("Unsupported"))
-    }
-
     @Test fun rebootRecoveryDoesNotEnableWakeWithoutPriorOptIn() {
         val original = NexaWakeWordService.enabled(ctx)
         val wasListening = NexaWakeWordService.listening

@@ -1,16 +1,14 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {ActivityIndicator,Pressable,Text,TextInput,View,StyleSheet} from 'react-native';
-import {localTaskProposalsAvailable,saveLocalTaskProposal,listLocalTaskProposals,cancelLocalTaskProposal,reviseLocalTaskProposal,readLocalTaskDetail,inspectOwnerReadOnlyPlan,prepareOwnerGoalReadPlan,runOwnerReviewedReadOnlyPlan,continueOwnerReviewedReadOnlyPlan,clearCancelledOwnerTaskDetails,clearFinishedOwnerTaskDetails,discardPendingOwnerTaskHandoff} from '../native/localTaskProposals';
-import {NEXA_TASK_V2_ENABLED} from '@paa/agent-contracts';
+import {localTaskProposalsAvailable,saveLocalTaskProposal,listLocalTaskProposals,cancelLocalTaskProposal,reviseLocalTaskProposal,readLocalTaskDetail,clearCancelledOwnerTaskDetails,clearFinishedOwnerTaskDetails,discardPendingOwnerTaskHandoff} from '../native/localTaskProposals';
 import type {LocalTaskProposal,LocalTaskReviewDetail} from '../native/localTaskProposals';
 import {listNativeTaskTimeline,revokeNativeTask,listUnifiedTaskTimeline,redactTerminalLegacyVoiceTask} from '../native/nativeTaskCoordinator';
 import type {NativeTaskSummary,UnifiedTaskSummary} from '../native/nativeTaskCoordinator';
-import {ownerDeviceFactKind,ownerDeviceStatusIntent,ownerReadOnlyPlanKinds} from '../native/nativeTaskCoordinator';
 
-/** Owner-driven review-only storage. It never uses the agent executor. */
-export function LocalTaskProposals({prefill}:{prefill?:{
+/** Saved requests are reviewed and run through Chat's configured agent. */
+export function LocalTaskProposals({prefill,onOpenInChat}:{prefill?:{
   nonce:number;goal:string;origin?:'chat'|'live-voice'|'assistant-role'|'overlay';handoffToken?:string;
-}|null}){
+}|null;onOpenInChat:(goal:string)=>void}){
   const [goal,setGoal]=useState('');
   const [handoff,setHandoff]=useState<{goal:string;token:string;origin:string}|null>(null);
   const [items,setItems]=useState<LocalTaskProposal[]>([]);
@@ -141,68 +139,9 @@ export function LocalTaskProposals({prefill}:{prefill?:{
       setNotice('Correction was not confirmed. Refresh before editing again; do not overwrite another revision.');
     }finally{busyRef.current=false;setBusy(false);}
   }
-  /** Save trusted native read steps for a previously saved owner request.
-   * No device capability, mandate or action is granted by preparation.
-   */
-  async function prepareReviewed(item:LocalTaskProposal){
-    if(!NEXA_TASK_V2_ENABLED||busyRef.current||loading||
-      item.status!=='proposed'||item.policyVersion!=='owner-review-v1'||
-      detail?.taskId!==item.taskId||detail.steps.length!==0||
-      !Number.isSafeInteger(item.revision)||item.revision!==detail.revision||
-      !(ownerDeviceFactKind(item.goal)||ownerDeviceStatusIntent(item.goal)||ownerReadOnlyPlanKinds(item.goal)))return;
-    busyRef.current=true;setBusy(true);setNotice('');
-    try{
-      const saved=await prepareOwnerGoalReadPlan(item.taskId,item.revision!);
-      if(!saved)throw Error('Owner native read plan could not be staged');
-      setDetail(await readLocalTaskDetail(item.taskId));
-      setNotice('Read-only plan prepared from your saved request. Review its steps and explicitly press Run. Nothing executed.');
-    }catch{
-      setDetail(null);
-      setNotice('Plan preparation could not be confirmed. Refresh this task before trying again.');
-    }finally{busyRef.current=false;setBusy(false);}
-  }
-  /** This button cannot execute without an explicit review and matching revision. */
-  async function runReviewed(item:LocalTaskProposal){
-    if(!NEXA_TASK_V2_ENABLED||busyRef.current||loading||
-      item.status!=='proposed'||detail?.taskId!==item.taskId||
-      !Number.isSafeInteger(item.revision)||item.revision!==detail.revision)return;
-    busyRef.current=true;setBusy(true);setNotice('');
-    try{
-      const fresh=await inspectOwnerReadOnlyPlan(item.taskId);
-      if(fresh.length===0||fresh.some(step=>step.status!=='planned'))
-        throw Error('No eligible native read-only plan');
-      const result=await runOwnerReviewedReadOnlyPlan(item.taskId,item.revision!);
-      setDetail(null);
-      setNotice(result);
-      try{setItems(await listLocalTaskProposals());}
-      catch{setNotice(result+' Refresh to inspect the durable task state.');}
-    }catch{
-      setDetail(null);
-      setNotice('Task activation was not confirmed. Refresh before another action.');
-    }finally{busyRef.current=false;setBusy(false);}
-  }
-  /** Explicit owner continuation; no retry after a claimed/uncertain outcome. */
-  async function continueReviewed(item:LocalTaskProposal){
-    if(!NEXA_TASK_V2_ENABLED||busyRef.current||loading||
-      !['ready','running','paused'].includes(item.status)||
-      item.policyVersion!=='owner-review-v1'||detail?.taskId!==item.taskId||
-      !Number.isSafeInteger(item.revision)||item.revision!==detail.revision)return;
-    busyRef.current=true;setBusy(true);setNotice('');
-    try{
-      const fresh=await readLocalTaskDetail(item.taskId);
-      if(fresh.revision!==item.revision||
-        !['ready','running','paused'].includes(fresh.status)||
-        !fresh.steps.some(step=>step.status==='pending')||
-        fresh.steps.some(step=>!['pending','verified'].includes(step.status)))
-        throw Error('Stale or unsafe task continuation');
-      const result=await continueOwnerReviewedReadOnlyPlan(item.taskId,item.revision!);
-      setDetail(null);setNotice(result);
-      try{setItems(await listLocalTaskProposals());}
-      catch{setNotice(result+' Refresh the task list before further actions.');}
-    }catch{
-      setDetail(null);
-      setNotice('Continuation was not confirmed. Refresh task history; do not retry an uncertain action.');
-    }finally{busyRef.current=false;setBusy(false);}
+  function openInChat(item:LocalTaskProposal){
+    if(busyRef.current||loading||item.goal==='[details cleared]')return;
+    onOpenInChat(item.goal);
   }
   /** Revocation is an atomic native task/mandate fence, never a UI-only flag. */
   /** Erase the encrypted description only; retain the event/replay history. */
@@ -259,9 +198,9 @@ export function LocalTaskProposals({prefill}:{prefill?:{
   }
   return <View style={styles.container} accessibilityLabel="Private task proposals">
     <Text style={styles.heading}>Private task proposals</Text>
-    <Text style={styles.help}>Explicitly save a future request on this phone.</Text>
-    <Text accessibilityLabel="Proposal safety: no AI agent, message or phone action runs from a proposal."
-      style={styles.help}>Encrypted at rest. Saving never executes a task. Running a reviewed device read requires a separate owner action and an enabled native safety gate.</Text>
+    <Text style={styles.help}>Save a request privately for later review.</Text>
+    <Text accessibilityLabel="Saved requests only open Chat. No device or business tool runs from this panel."
+      style={styles.help}>Saving never executes a task. Open a saved request in Chat to review it; only after you press Send can the configured agent select registered tools and apply current permissions and approvals.</Text>
     {!available?<Text style={styles.help}>Update the Android APK to use on-device task proposals.</Text>:<>
       {handoff&&<Text style={styles.help}>Source: {handoff.origin}. Editing this request creates a new manually written Chat task instead; it does not authorize any action.</Text>}
       {handoff&&<Pressable accessibilityRole="button"
@@ -295,8 +234,14 @@ export function LocalTaskProposals({prefill}:{prefill?:{
         <Text style={styles.help}>{item.status==='proposed'?'Awaiting owner review · no action started':
           item.status==='cancelled'?'Canceled permanently':
           item.status==='uncertain'?'Outcome uncertain · never automatically retried':
-           item.status==='paused'?'Paused after mandate expiry · owner continuation required':
-          'Status: '+item.status}</Text>
+          item.policyVersion==='owner-review-v1'&&['ready','running','paused'].includes(item.status)
+            ?'Legacy native plan retired · no stored step will resume'
+            :'Status: '+item.status}</Text>
+        {item.goal!=='[details cleared]'&&<Pressable accessibilityRole="button"
+          accessibilityLabel="Review saved request in Chat"
+          disabled={busy||loading} onPress={()=>openInChat(item)} style={styles.action}>
+          <Text style={styles.buttonText}>Review in Chat</Text>
+        </Pressable>}
         {['cancelled','completed','uncertain','failed'].includes(item.status)&&item.goal!=='[details cleared]'&&
           <Pressable accessibilityRole="button"
             accessibilityLabel={'Clear encrypted details for cancelled task'}
@@ -346,39 +291,8 @@ export function LocalTaskProposals({prefill}:{prefill?:{
         {detail?.taskId===item.taskId&&<View style={styles.item}>
           <Text style={styles.help}>Revision {detail.revision} · {detail.status} · {detail.status==='proposed'?'awaiting owner decision':detail.status==='completed'?'local native evidence recorded':'no automatic external action'}</Text>
           {detail.steps.length===0&&<Text style={styles.help}>No plan steps saved.</Text>}
-          {NEXA_TASK_V2_ENABLED&&item.status==='proposed'&&
-             item.policyVersion==='owner-review-v1'&&detail.steps.length===0&&
-             detail.revision===item.revision&&
-             (ownerDeviceFactKind(item.goal)||ownerDeviceStatusIntent(item.goal)||ownerReadOnlyPlanKinds(item.goal))&&<Pressable
-               accessibilityRole="button"
-               accessibilityLabel="Prepare saved native device-status, battery or storage request for review"
-               disabled={busy||loading} onPress={()=>void prepareReviewed(item)}
-               style={styles.action}>
-               <Text style={styles.buttonText}>Prepare read-only task plan</Text>
-             </Pressable>}
-          {NEXA_TASK_V2_ENABLED&&item.status==='proposed'&&
-             detail.steps.length>0&&detail.steps.every(step=>
-               ['device.status','device.battery_status','device.storage_status'].includes(step.toolId)&&
-               step.status==='planned'&&step.evidence==='native_reading')&&
-             detail.revision===item.revision&&<Pressable
-               accessibilityRole="button"
-               accessibilityLabel="Run the owner-reviewed native read-only plan"
-               disabled={busy||loading} onPress={()=>void runReviewed(item)}
-               style={styles.action}>
-               <Text style={styles.buttonText}>Run reviewed read-only plan</Text>
-             </Pressable>}
-          {NEXA_TASK_V2_ENABLED&&['ready','running','paused'].includes(item.status)&&
-             item.policyVersion==='owner-review-v1'&&detail.revision===item.revision&&
-             detail.steps.some(step=>step.status==='pending')&&
-             detail.steps.every(step=>['pending','verified'].includes(step.status)&&
-               ['device.status','device.battery_status','device.storage_status'].includes(step.toolId)&&
-               step.evidence==='native_reading')&&<Pressable
-               accessibilityRole="button"
-               accessibilityLabel="Continue unclaimed native device reads with owner approval"
-               disabled={busy||loading} onPress={()=>void continueReviewed(item)}
-               style={styles.action}>
-               <Text style={styles.buttonText}>Continue remaining read-only steps</Text>
-             </Pressable>}
+          {detail.steps.some(step=>step.status==='planned'||step.status==='pending')&&
+            <Text style={styles.help}>These saved step records are historical metadata. They cannot run here; send the original request in Chat for a fresh model-selected turn.</Text>}
           {detail.steps.map((step,index)=><Text key={step.ordinal+':'+index}
             style={styles.help}>Step {step.ordinal+1}: {step.toolId} · {step.status}{typeof step.missingDependencies==='number'&&step.missingDependencies>0
               ? ` · waiting on ${step.missingDependencies} dependenc${step.missingDependencies===1?'y':'ies'}`

@@ -211,8 +211,8 @@ class DeviceControlModule(
                 "Enable Screen Assist in Android Accessibility Settings")
             return
         }
-        val result=NexaTaskCoordinator.executeOwnerDeviceRead(
-            context,"visible screen controls","chat")
+        val result=NexaTaskCoordinator.executeRegisteredReadTool(
+            context,"get_visible_controls","chat")
         if(!result.startsWith("Visible non-sensitive controls in ")) {
             promise.reject("SCREEN_OBSERVATION_UNAVAILABLE",
                 "No verified external-app control observation was available")
@@ -882,7 +882,7 @@ class DeviceControlModule(
     fun performReviewedScreenScroll(direction:String,sessionId:String,callId:String,
                                     fingerprint:String,promise:Promise) {
         if(BuildConfig.DEBUG)android.util.Log.w("NexaScrollBridge",
-            "scroll begin direction=$direction")
+            "reviewed screen scroll started")
         if(direction !in setOf("up","down","left","right")){
             promise.reject("INVALID_SCROLL","Unsupported scroll direction")
             return
@@ -898,7 +898,7 @@ class DeviceControlModule(
         try{
             val preflight=NexaScreenScroll.prepare(service,direction)
             if(BuildConfig.DEBUG)android.util.Log.w("NexaScrollBridge",
-                "scroll preflight direction=$direction result=${preflight.take(140)}")
+                "reviewed screen scroll preflight completed")
             if(!preflight.startsWith("Confirm scroll ") &&
                 !preflight.startsWith("Confirm one ")){
                 val code=when {
@@ -922,7 +922,7 @@ class DeviceControlModule(
                 claimedToken={receipt=it})
             val token=receipt
             if(BuildConfig.DEBUG)android.util.Log.w("NexaScrollBridge",
-                "scroll review direction=$direction claimed=${token!=null} result=${outcome.take(140)}")
+                "reviewed screen scroll ended; action_claimed=${token!=null}")
             if(token==null ||
                 (!outcome.startsWith("Android accepted one scroll") &&
                  !outcome.startsWith("Android queued one"))){

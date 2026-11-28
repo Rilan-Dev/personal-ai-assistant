@@ -9,12 +9,10 @@ import android.os.StatFs
 import java.util.Locale
 
 /**
- * A small, explicitly spoken, on-device tool gate. No Accessibility scan,
- * contacts, messages, screenshots, or generic command execution.
- *
- * The user's own direct transcript is matched locally. A model is never
- * authorized to execute these tools, and app launch still requires the
- * on-screen one-time approval in the assistant overlay.
+ * Android-specific implementations used by Nexa's native tool boundary.
+ * Production tool selection and authorization live in AgentHarness and the
+ * durable task coordinator; this class supplies bounded device reads and
+ * launcher resolution. App launch still requires one-time owner approval.
  */
 internal object NexaPhoneVoiceTools {
     data class AppChoice(val label: String, val packageName: String)
@@ -154,6 +152,31 @@ internal object NexaPhoneVoiceTools {
         catch (_: Exception) { "Android device information is temporarily unavailable." }
     }
 
+    /** Typed read handlers used by the registered native-tool executor. */
+    fun batteryStatus(context: Context): String? = safelyReadDeviceFact {
+        val bm=context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val pct=bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+        if(pct in 0..100) "Your battery is at $pct percent."
+        else "Android did not provide a battery percentage."
+    }
+
+    fun storageStatus(context: Context): String? = safelyReadDeviceFact {
+        val stats=StatFs(Environment.getDataDirectory().path)
+        val total=stats.totalBytes.coerceAtLeast(1L)
+        val free=stats.availableBytes.coerceAtLeast(0L)
+        fun gb(bytes:Long)=String.format(Locale.US,"%.1f",bytes/1_000_000_000.0)
+        "Internal storage: ${gb(free)} GB free of ${gb(total)} GB. " +
+            "${gb((total-free).coerceAtLeast(0L))} GB used."
+    }
+
+    fun deviceStatus(context: Context): String? = safelyReadDeviceFact {
+        NexaOverlayCommands.status(context).take(320)
+    }
+
+    private inline fun safelyReadDeviceFact(read: () -> String?): String? =
+        try { read() }
+        catch (_: Exception) { "Android device information is temporarily unavailable." }
+
     private fun deviceFactsSafe(context: Context, utterance: String): String? {
         val q=utterance.lowercase(Locale.ROOT).trim()
             .replace(Regex("[?.!,]+$"),"").trim()
@@ -161,25 +184,17 @@ internal object NexaPhoneVoiceTools {
                 "check battery","check my battery","what is my battery",
                 "what is my battery percentage","how much battery do i have",
                 "how much battery is left","what's my battery percentage")) {
-            val bm=context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-            val pct=bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
-            return if(pct in 0..100) "Your battery is at $pct percent."
-                else "Android did not provide a battery percentage."
+            return batteryStatus(context)
         }
         if(q in setOf("storage","phone storage","storage status","device storage",
                 "check storage","check my storage","how much storage do i have",
                 "how much storage is free","how much storage is left",
                 "what is my storage","what is my phone storage")) {
-            val stats=StatFs(Environment.getDataDirectory().path)
-            val total=stats.totalBytes.coerceAtLeast(1L)
-            val free=stats.availableBytes.coerceAtLeast(0L)
-            fun gb(bytes:Long)=String.format(Locale.US,"%.1f",bytes/1_000_000_000.0)
-            return "Internal storage: ${gb(free)} GB free of ${gb(total)} GB. " +
-                "${gb((total-free).coerceAtLeast(0L))} GB used."
+            return storageStatus(context)
         }
         if(q in setOf("device status","check device status","phone status",
                 "check my phone status")) {
-            return NexaOverlayCommands.status(context).take(320)
+            return deviceStatus(context)
         }
         return null
     }

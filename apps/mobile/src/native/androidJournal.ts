@@ -31,8 +31,10 @@ export const androidActionJournal: DurableActionJournal = {
     const raw = await bridge().loadSession(id);
     if (raw === null) return null;
     const value = JSON.parse(raw) as SessionCheckpoint;
-    if (value.version !== 1 || value.sessionId !== id || !Array.isArray(value.observations) ||
-        value.observations.length > 32 || typeof value.request !== "string") {
+    if ((value.version !== 1 && value.version !== 2) || value.sessionId !== id || !Array.isArray(value.observations) ||
+        value.observations.length > 32 || typeof value.request !== "string" ||
+        value.conversationId!==undefined&&(typeof value.conversationId!=="string"||!/^[A-Za-z0-9_-]{1,100}$/.test(value.conversationId)) ||
+        value.providerId!==undefined&&(typeof value.providerId!=="string"||!/^[A-Za-z0-9_.:-]{1,100}$/.test(value.providerId))) {
       throw new Error("Invalid saved session; no action permitted");
     }
     return value;

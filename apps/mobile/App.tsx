@@ -1,10 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, AppState, BackHandler, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView,
   StatusBar, StyleSheet, Text, TextInput, View, PermissionsAndroid, Linking, Image, DeviceEventEmitter, NativeModules
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { AgentHarness, ToolRegistry, createDemoTools, demoPlanner, androidIntentPlanner, createRemotePlanner, validateAgentEndpoint, approvalFingerprint, PROVIDERS, validateProviderSettings, createDirectProviderPlanner, testDirectProvider, identifyIconCrop, resolveScreenQuestion, summarizeScreenControls, scoreIconEvidence, inspectGuidedScreenPlan, createIconReviewSession, createOwnerScreenGrant, createReadOnlyScreenTools, createScreenAwarePlanner, createTaskAdmissionPlanner, withTrustedOwnerNavigation, withFullAccessApprovals, parsePowerShellRequest, isPowerShellToolAllowed, getPowerShellToolMetadata, requiresPowerShellConfirmation } from '@paa/agent-core';
+import { AgentHarness, ToolRegistry, createRemotePlanner, validateAgentEndpoint, approvalFingerprint, PROVIDERS, validateProviderSettings, createDirectProviderPlanner, summarizeLocalConversationContext, testDirectProvider, identifyIconCrop, resolveScreenQuestion, summarizeScreenControls, scoreIconEvidence, inspectGuidedScreenPlan, createIconReviewSession, createOwnerScreenGrant, createReadOnlyScreenTools, createScreenAwarePlanner, withTrustedOwnerNavigation, withFullAccessApprovals, parsePowerShellRequest, isPowerShellToolAllowed, getPowerShellToolMetadata, requiresPowerShellConfirmation } from '@paa/agent-core';
 import type { Planner, RunOptions } from '@paa/agent-core';
 import {parseReviewedWhatsAppIntent,parseMessageRequest,decideMessageApp,recipientMemoryKey,parseReviewedTextEntry} from "@paa/agent-core";
 import type {MessageRequest,InstalledMessageApp,ReviewedTextEntry} from "@paa/agent-core";
@@ -28,7 +28,8 @@ import {toolOverlayAvailable, requestToolOverlayPermission, showToolOverlay,
   hideToolOverlay, consumeToolOverlayNavigation, consumeReviewedVoiceDraft,
   completeSharedOverlayChat, requestSharedOverlayChatApproval,
   NEXA_SHARED_OVERLAY_CHAT_EVENT, NEXA_SHARED_OVERLAY_CHAT_APPROVAL_EVENT,
-  NEXA_SHARED_OVERLAY_CHAT_TIMEOUT_EVENT,
+  NEXA_SHARED_OVERLAY_CHAT_TIMEOUT_EVENT, NEXA_ASSISTANT_CHAT_REQUEST_EVENT,
+  markAssistantChatListenerReady, acknowledgeAssistantChatRequest,
   canAutoApproveTrustedNavigation,
   canAutoApproveFullAccess,
   consumeSpokenMessageRequest,consumeSpokenTextEntry} from './src/native/androidToolOverlay';
@@ -42,9 +43,13 @@ import {nexaSetupAvailable, readNexaSetupStatus, acknowledgeNexaSetup, openNexaA
 import type {NexaSetupStatus} from './src/native/nexaSetup';
 import NexaSetupScreen from './src/components/NexaSetupScreen';
 import {LocalTaskProposals} from './src/components/LocalTaskProposals';
+import {ToolActivityTimeline} from './src/components/ToolActivityTimeline';
+import {AcaMcpApprovalReview} from './src/components/AcaMcpApprovalReview';
+import {AgentRunTimeline} from './src/components/AgentRunTimeline';
+import {AgentElapsedClock} from './src/components/AgentElapsedClock';
+import {AcaPersonalMemoryPanel} from './src/components/AcaPersonalMemoryPanel';
 import {parseOwnerTaskReviewIntent,consumePendingOwnerTaskReview} from './src/native/localTaskProposals';
 import type {PendingOwnerTaskReview} from './src/native/localTaskProposals';
-import {ownerDeviceFactKind,ownerDeviceStatusIntent,ownerReadOnlyPlanKinds,nativeTaskCoordinatorAvailable,runOwnerDeviceRead,runOwnerReadOnlyPlan} from './src/native/nativeTaskCoordinator';
 import {NexaReveal, NexaVoiceOrb} from './src/components/NexaMotion';
 import type {VoiceVisualState} from './src/components/NexaMotion';
 import {wakeWordAvailable, readWakeStatus, installWakeModel, startWakeListening,
@@ -55,31 +60,132 @@ import { providerVaultAvailable, loadProviderFromVault, saveProviderToVault, cle
 import { ACA_ORIGIN, acaVaultAvailable, loadAcaSession, connectAca, acaTargets, disconnectAca, storeAcaSession, authorizedAcaSelection } from './src/native/acaEmail';
 import { isAcaApiOriginConfigured } from './src/native/acaConfig';
 import { classifyAcaBusinessIntent } from './src/native/acaBusinessIntent';
-import { AcaChatRequestError, streamAcaChatTurn } from './src/native/acaChat';
+import { AcaChatRequestError, acaErrorExplanation, cancelAcaBackgroundFollowUp as cancelAcaBackgroundFollowUpApi, cancelAcaBackgroundRun, createAcaChatConversation, getAcaConversationHistory, getAcaBackgroundRun, getLatestAcaBackgroundRun, getLatestAcaTurnActivity, MAX_ACA_ACTIVITY_ITEMS, pauseAcaBackgroundRun, queueAcaBackgroundFollowUp as queueAcaBackgroundFollowUpApi, resumeAcaBackgroundRun, streamAcaChatTurn, type AcaBackgroundRun, type AcaChatConversationSummary, type AcaChatToolActivity, type AcaTurnActivity } from './src/native/acaChat';
+import { AcaConversationHistoryPanel } from './src/components/AcaConversationHistoryPanel';
 import type { AcaSession, AcaOrganization } from './src/native/acaEmail';
 import { screenAssistAvailable, getScreenAssistStatus, openScreenAssistSettings,
-  armScreenReadOnce, takeScreenReadOnce, clearScreenRead, inspectFiveHomeApps } from './src/native/screenAssist';
+  armScreenReadOnce, takeScreenReadOnce, clearScreenRead } from './src/native/screenAssist';
 import {iconRecognitionAvailable, armIconRecognition, takeIconRecognition, clearIconRecognition} from './src/native/androidIconRecognition';
 import {appCatalogueAvailable, findLaunchableApps} from './src/native/androidAppCatalogue';
 import {visualIconCaptureAvailable, armVisualIcons, takeVisualIcons, discardVisualIcons} from './src/native/androidVisualIcons';
 import type {VisualIconPreview} from './src/native/androidVisualIcons';
 import type {LaunchableAppMatch} from './src/native/androidAppCatalogue';
 import type {ScreenIconSnapshot} from '@paa/agent-contracts';
-import { liveVoiceAvailable, getLiveVoiceStatus, startOwnerLiveVoice, prepareOwnerLiveVoicePermissions, stopOwnerLiveVoice, setOwnerLiveMicMuted, decideOwnerLiveAppAction, checkSarvamVoiceAuthorization } from './src/native/liveVoice';
+import { liveVoiceAvailable, getLiveVoiceStatus, startOwnerLiveVoice, prepareOwnerLiveVoicePermissions, stopOwnerLiveVoice, setOwnerLiveMicMuted, checkSarvamVoiceAuthorization } from './src/native/liveVoice';
 import type {LiveVoiceStatus,VoicePermissionMode} from './src/native/liveVoice';
-import {getVoicePermissionMode,setVoicePermissionMode,clearVoicePermissions,alwaysAllowPendingVoiceAction} from './src/native/liveVoice';
-import {historyAvailable,appendConversation,recentConversations,recentVoiceTasks,recentAndroidProcessExits,shareAndroidProcessExits,copyConversationHistory,shareConversationHistory} from './src/native/conversationHistory';
+import {getVoicePermissionMode,setVoicePermissionMode,clearVoicePermissions} from './src/native/liveVoice';
+import {historyAvailable,appendConversation,activeLocalChatSession,beginNewLocalChatSession,recentConversations,recentLocalChatContext,localChatContextBundle,saveLocalChatContextSummary,localChatHistorySearchAvailable,recentVoiceTasks,recentAndroidProcessExits,shareAndroidProcessExits,copyConversationHistory,shareConversationHistory} from './src/native/conversationHistory';
 import type {NexaConversationEntry,NexaTaskHistoryEntry,NexaProcessExit} from './src/native/conversationHistory';
 import {ownerPrivacyAvailable,getOwnerApproximateLocation,pickOwnerContact} from './src/native/ownerPrivacy';
 import type {OwnerApproximateLocation,OwnerSelectedContact} from './src/native/ownerPrivacy';
 import { sarvamVoiceConfigAvailable, readSarvamVoiceConfig, saveSarvamVoiceConfig, deleteSarvamVoiceConfig, saveSamvaadWorkspaceKey, samvaadWorkspaceKeyPresent, deleteSamvaadWorkspaceKey, samvaadStreamingConsentStatus, setSamvaadStreamingConsent } from './src/native/sarvamVoiceConfig';
 import { sarvamSpeechAvailable, dictateSarvamOnce, cancelSarvamDictation, speakSarvamOnce, stopSarvamSpeech, requestMicForSarvamDictation } from './src/native/sarvamSpeech';
-import {NEXA_TASK_V2_ENABLED} from '@paa/agent-contracts';
-import type { AgentTraceEvent, Capability, ToolCall } from '@paa/agent-contracts';
-import {saveLocalTaskProposal,admitLocalReadOnlyTaskPlan} from './src/native/localTaskProposals';
-import {createOwnerSequentialPlanner,parseOwnerMultiToolRequest} from '@paa/agent-core';
+import {createConversationHistorySearchTool} from './src/native/conversationHistoryTool';
+import type { AgentTraceEvent, Capability, ToolCall, ToolOutcome } from '@paa/agent-contracts';
+import {createNativeFactPlanPlanner,createNativeHomeInspectionPlanner,createNativeOwnerIntentPlanner,createOwnerSequentialPlanner,parseOwnerMultiToolRequest} from '@paa/agent-core';
+import {isLaunchableAppLabel,parseNativeOwnerFactPlan,parseNativeOwnerIntent} from '@paa/agent-contracts';
 
-type ChatMessage = { id: number; speaker: 'user' | 'assistant'; text: string };
+type ChatMessage = { id: number; speaker: 'user' | 'assistant'; text: string; acaHistoryMessageId?:string; historyTruncated?:boolean; agentProgress?:string; agentProgressStartedAt?:number; toolActivity?: AcaChatToolActivity[]; backgroundRun?: AcaBackgroundRun; acaTurnStatus?:AcaTurnActivity['status']|'unavailable'; acaTurnId?:string };
+function safeRestoredToolCall(call:ToolCall,allowedToolIds:ReadonlySet<string>):ToolCall|null {
+  if(!call||typeof call!=='object'||typeof call.callId!=='string'||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(call.callId)||typeof call.toolId!=='string'||
+      !allowedToolIds.has(call.toolId)||!call.input||typeof call.input!=='object'||Array.isArray(call.input))return null;
+  const input:Record<string,unknown>={};
+  if(call.toolId==='device.open_app'&&typeof call.input.app==='string'&&isLaunchableAppLabel(call.input.app))
+    input.app=call.input.app;
+  else if(call.toolId==='screen.scroll'&&['up','down','left','right'].includes(String(call.input.direction)))
+    input.direction=call.input.direction;
+  return {callId:call.callId,toolId:call.toolId,input};
+}
+function restoredAgentTrace(checkpoint:SessionCheckpoint,allowedToolIds:ReadonlySet<string>):AgentTraceEvent[] {
+  const events:AgentTraceEvent[]=[];
+  for(const observation of (Array.isArray(checkpoint.observations)?checkpoint.observations:[]).slice(-32)){
+    const call=safeRestoredToolCall(observation?.call,allowedToolIds);
+    if(!call)continue;
+    events.push({type:'executing',call});
+    const outcome:ToolOutcome=observation.outcome?.status==='success'
+      ?{status:'success',data:null}
+      :observation.outcome?.status==='blocked'
+        ?{status:'blocked',reason:'Earlier step was blocked'}
+        :{status:'error',message:'Earlier step did not complete'};
+    events.push({type:'tool_result',callId:call.callId,outcome});
+  }
+  const pending=safeRestoredToolCall(checkpoint.pendingCall as ToolCall,allowedToolIds);
+  if(checkpoint.status==='awaiting_approval'&&pending)
+    events.push({type:'approval_required',call:pending});
+  return events;
+}
+function checkpointMayHaveUnknownOutcome(checkpoint:SessionCheckpoint):boolean {
+  return checkpoint.status==='outcome_unknown'||checkpoint.status==='outcome_unknown_dismissed'||
+    checkpoint.status==='running'&&(checkpoint.version===1||checkpoint.pendingCall!==undefined);
+}
+const noConfiguredAgentPlanner:Planner={next:async()=>({type:'clarify',
+  question:'Connect an AI provider or ACA agent before asking Nexa to plan or run tools.'})};
+type TrackedAcaBackgroundRun = {
+  run: AcaBackgroundRun; organizationId: string; agentId: string; conversationId: string;
+  scope: string; messageId: number; pollingNotice?:string;
+};
+
+function acaBackgroundRunMessage(run:AcaBackgroundRun):string {
+  if(run.status==='completed'&&run.outputText?.trim())return run.outputText.trim();
+  if(run.status==='paused'&&run.outputText?.trim())return run.outputText.trim();
+  if(run.status==='interrupted'&&run.errorCode==='run_budget_exhausted'&&run.outputText?.trim())return run.outputText.trim();
+  switch(run.status){
+    case 'queued':return 'Queued in ACA. This task keeps running if you leave Nexa.';
+    case 'running':return 'ACA is working on this task in the background.';
+    case 'pause_requested':return 'ACA will pause after the current tool reaches a safe boundary.';
+    case 'paused':return 'This ACA task is paused. Resume it when you are ready.';
+    case 'cancel_requested':return 'Stopping after the current safe step…';
+    case 'completed':return 'ACA completed this task.';
+    case 'failed':return `ACA could not complete this task. ${acaErrorExplanation(run.errorCode)}`;
+    case 'canceled':return 'The ACA background task was canceled.';
+    case 'interrupted':return 'The ACA task was interrupted. Review its activity before starting it again.';
+    case 'outcome_unknown':return 'The outcome of an ACA tool call is unknown. Review the ACA conversation before retrying; this task was not replayed.';
+  }
+}
+
+function settleUnfinishedAcaToolActivity(activities:readonly AcaChatToolActivity[]):AcaChatToolActivity[]{
+  return activities.map(activity=>activity.state==='started'
+    ?{...activity,state:'unknown'}:activity);
+}
+
+function acaBackgroundRunStatusLabel(status:AcaBackgroundRun['status']):string {
+  switch(status){
+    case 'queued':return 'Queued';
+    case 'running':return 'Working';
+    case 'pause_requested':return 'Pausing safely';
+    case 'paused':return 'Paused';
+    case 'cancel_requested':return 'Stopping';
+    case 'completed':return 'Completed';
+    case 'failed':return 'Needs attention';
+    case 'canceled':return 'Canceled';
+    case 'interrupted':return 'Interrupted';
+    case 'outcome_unknown':return 'Outcome unknown';
+  }
+}
+function acaTurnStatusLabel(status:AcaTurnActivity['status']|'unavailable'):string {
+  switch(status){
+    case 'running':return 'Working';
+    case 'completed':return 'Completed';
+    case 'interrupted':return 'Interrupted';
+    case 'failed':return 'Failed';
+    case 'unavailable':return 'Unavailable';
+  }
+}
+function acaProgressLabel(phase:string):string|null {
+  switch(phase){
+    case 'preparing':return 'Preparing your request';
+    case 'planning_tools':return 'Choosing the next tool';
+    case 'reading_email':return 'Reading email';
+    case 'reading_whatsapp':return 'Checking WhatsApp';
+    case 'checking_permissions':return 'Checking permissions';
+    case 'generating':return 'Writing a response';
+    case 'denied':return 'Stopped at an access boundary';
+    case 'tools':return 'Checking available tools';
+    case 'verified_local_mail':return 'Using verified mailbox data';
+    default:return null;
+  }
+}
 type PendingActionApproval = {
   sessionId: string; request: string; callId: string;
   fingerprint: string; toolId: string; args: Record<string, unknown>
@@ -102,7 +208,7 @@ function overlayChatApprovalSummary(
     return `screen.tap_label label=${label}`;
   }
   const inPlaceReviewedTools=new Set([
-    "device.open_app","device.visible_controls","device.open_notification_shade",
+    "device.open_app","device.visible_controls","device.inspect_home_apps","device.open_notification_shade",
     "screen.tap_observed","screen.open_whatsapp_chat","screen.fill_text","screen.compose_whatsapp",
     "screen.send_whatsapp","screen.compose_message","screen.send_message"
   ]);
@@ -115,13 +221,13 @@ function overlayChatApprovalSummary(
 const makeEngine = (grant: ReturnType<typeof createOwnerScreenGrant>) => {
   const registry = new ToolRegistry();
   const live = nativeDeviceAvailable() && androidJournalAvailable();
-  const tools=live ? createAndroidTools() : createDemoTools();
+  const tools=live ? createAndroidTools() : [];
   if(live && powerShellBridgeDebugBuild())tools.push(...createPowerShellAndroidTools());
   tools.forEach(tool => registry.register(tool));
+  if(live&&historyAvailable())registry.register(createConversationHistorySearchTool());
   if (live) createReadOnlyScreenTools(grant,resolveScreenQuestion).forEach(tool=>registry.register(tool));
   return {
     registry,
-    harness: new AgentHarness(registry, createScreenAwarePlanner(live ? androidIntentPlanner : demoPlanner,grant,resolveScreenQuestion)),
     toolCount: registry.describe().length,
     live
   };
@@ -347,8 +453,19 @@ export default function App() {
   const [tab, setTab] = useState<'chat'|'voice'|'tools'|'setup'|'settings'>(engine.live?'setup':'chat');
   const initialSetupAutoRoutePending = useRef(engine.live);
   const [keyboardVisible,setKeyboardVisible]=useState(false);
-  const [showTrace, setShowTrace] = useState(false);
   const chatScroll = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const chatLastContentHeight = useRef(0);
+  const chatScrollOffset = useRef(0);
+  const acaHistoryPrependAnchor = useRef<{contentHeight:number;offsetY:number}|null>(null);
+  const chatFollowingLatest = useRef(true);
+  const chatForceLatest = useRef(false);
+  const [showChatLatest,setShowChatLatest]=useState(false);
+  const jumpToLatest = useCallback(()=>{
+    chatFollowingLatest.current=true;
+    chatForceLatest.current=false;
+    setShowChatLatest(false);
+    chatScroll.current?.scrollToEnd({animated:false});
+  },[]);
   const voiceShortcutRequested = useRef(false);
   const navigate=(destination:'chat'|'voice'|'tools'|'setup'|'settings')=>{
     initialSetupAutoRoutePending.current = false;
@@ -386,6 +503,13 @@ export default function App() {
     return ()=>sub.remove();
   },[tab]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [acaHistoryPagination,setAcaHistoryPagination]=useState<{
+    conversationId:string;beforeMessageId:string|null;hasMore:boolean;
+  }|null>(null);
+  const [acaHistoryPaginationBusy,setAcaHistoryPaginationBusy]=useState(false);
+  const [acaHistoryPaginationError,setAcaHistoryPaginationError]=useState('');
+  const acaHistoryPaginationBusyRef=useRef(false);
+  const acaHistoryPaginationAbort=useRef<AbortController|null>(null);
   // A floating-chat prompt is linked to ONE assistant reply and cannot be
   // replayed after a JS restart or foreground/background transition.
   const overlayReplyToken=useRef<string|null>(null);
@@ -396,6 +520,8 @@ export default function App() {
   const overlayApprovalRequestRef=useRef<{token:string;summary:string}|null>(null);
   const overlayReplyMessage=useRef('');
   const chatLogSession=useRef('chat-'+Date.now());
+  const chatSessionReady=useRef(false);
+  const chatSessionLoad=useRef<Promise<void>|null>(null);
   const [historyEntries,setHistoryEntries]=useState<NexaConversationEntry[]>([]);
   const [taskHistoryEntries,setTaskHistoryEntries]=useState<NexaTaskHistoryEntry[]>([]);
   const [androidExitEntries,setAndroidExitEntries]=useState<NexaProcessExit[]>([]);
@@ -437,6 +563,7 @@ export default function App() {
   };
   const [input, setInput] = useState('');
   const [running, setRunning] = useState(false);
+  const [stopRequested,setStopRequested]=useState(false);
   const [events, setEvents] = useState<AgentTraceEvent[]>([]);
   const [capabilities, setCapabilities] = useState<Capability[]>([]);
   const [showProvider, setShowProvider] = useState(false);
@@ -694,6 +821,105 @@ export default function App() {
     try {await cancelLauncherNavigation(); await refreshLauncherStatus();}
     catch {setLauncherNotice('Could not cancel launcher search.');}
   };
+  const cancelAcaBackgroundTask=async(messageId:number)=>{
+    const tracked=acaBackgroundRun;
+    if(!tracked||tracked.messageId!==messageId||!tracked.run.canCancel||!acaSession||acaBackgroundCancelBusy)return;
+    setAcaBackgroundCancelBusy(true);
+    try{
+      const result=await cancelAcaBackgroundRun(acaSession,{
+        organizationId:tracked.organizationId,agentId:tracked.agentId,
+        conversationId:tracked.conversationId,runId:tracked.run.id,
+      });
+      const run={...tracked.run,status:result.status,canPause:result.canPause,canResume:result.canResume};
+      setAcaBackgroundRun({...tracked,run});
+      setMessages(previous=>previous.map(message=>message.id===messageId
+        ?{...message,text:acaBackgroundRunMessage(run),backgroundRun:run}:message));
+    }catch{
+      setMessages(previous=>previous.map(message=>message.id===messageId
+        ?{...message,text:'Could not confirm cancellation. The ACA task may still be running; its status will continue to refresh.',backgroundRun:tracked.run}:message));
+    }finally{setAcaBackgroundCancelBusy(false);}
+  };
+  const pauseAcaBackgroundTask=async(messageId:number)=>{
+    const tracked=acaBackgroundRun;
+    if(!tracked||tracked.messageId!==messageId||!tracked.run.canPause||!acaSession||acaBackgroundCancelBusy)return;
+    setAcaBackgroundCancelBusy(true);
+    try{
+      const result=await pauseAcaBackgroundRun(acaSession,{
+        organizationId:tracked.organizationId,agentId:tracked.agentId,
+        conversationId:tracked.conversationId,runId:tracked.run.id,
+      });
+      const run={...tracked.run,status:result.status,canPause:result.canPause,canResume:result.canResume};
+      setAcaBackgroundRun({...tracked,run});
+      setMessages(previous=>previous.map(message=>message.id===messageId
+        ?{...message,text:acaBackgroundRunMessage(run),backgroundRun:run}:message));
+    }catch{
+      setMessages(previous=>previous.map(message=>message.id===messageId
+        ?{...message,text:'Could not confirm the pause request. The ACA task status will continue to refresh.',backgroundRun:tracked.run}:message));
+    }finally{setAcaBackgroundCancelBusy(false);}
+  };
+  const queueAcaBackgroundFollowUp=async(content:string,statusMessageId:number):Promise<boolean>=>{
+    const tracked=acaBackgroundRun;
+    if(!tracked||!tracked.run.canCancel||!acaSession||!acaBackgroundFollowupsEnabled||
+      !['queued','running','cancel_requested'].includes(tracked.run.status)||tracked.run.followUp?.status==='queued'||acaBackgroundCancelBusy){
+      setMessages(previous=>previous.map(item=>item.id===statusMessageId
+        ?{...item,text:'The ACA follow-up was not queued. The active task changed or a follow-up is already pending.'}:item));
+      return false;
+    }
+    setAcaBackgroundCancelBusy(true);
+    try{
+      const followUp=await queueAcaBackgroundFollowUpApi(acaSession,{
+        organizationId:tracked.organizationId,agentId:tracked.agentId,
+        conversationId:tracked.conversationId,runId:tracked.run.id,message:content,
+      });
+      const run={...tracked.run,followUp};
+      setAcaBackgroundRun(current=>current?.run.id===run.id?{...current,run}:current);
+      setMessages(previous=>previous.map(message=>
+        message.id===tracked.messageId?{...message,text:acaBackgroundRunMessage(run),backgroundRun:run}:
+        message.id===statusMessageId?{...message,text:'Queued as the next ACA task. It will start only after the current run completes successfully.'}:message));
+      setInput('');
+      return true;
+    }catch(error){
+      const message=error instanceof Error?error.message:'The ACA follow-up could not be queued.';
+      setMessages(previous=>previous.map(item=>item.id===statusMessageId?{...item,text:message}:item));
+      return false;
+    }finally{setAcaBackgroundCancelBusy(false);}
+  };
+  const cancelAcaBackgroundFollowUp=async(messageId:number)=>{
+    const tracked=acaBackgroundRun;
+    if(!tracked||tracked.messageId!==messageId||!tracked.run.canCancel||!tracked.run.followUp||!acaSession||acaBackgroundCancelBusy)return;
+    setAcaBackgroundCancelBusy(true);
+    try{
+      await cancelAcaBackgroundFollowUpApi(acaSession,{
+        organizationId:tracked.organizationId,agentId:tracked.agentId,
+        conversationId:tracked.conversationId,runId:tracked.run.id,
+      });
+      const run={...tracked.run,followUp:{...tracked.run.followUp,status:'canceled' as const,content:null}};
+      setAcaBackgroundRun({...tracked,run});
+      setMessages(previous=>previous.map(message=>message.id===messageId
+        ?{...message,text:acaBackgroundRunMessage(run),backgroundRun:run}:message));
+    }catch{
+      setMessages(previous=>previous.map(message=>message.id===messageId
+        ?{...message,text:'Could not cancel the queued follow-up. Refresh ACA status before retrying.',backgroundRun:tracked.run}:message));
+    }finally{setAcaBackgroundCancelBusy(false);}
+  };
+  const resumeAcaBackgroundTask=async(messageId:number)=>{
+    const tracked=acaBackgroundRun;
+    if(!tracked||tracked.messageId!==messageId||!tracked.run.canResume||!acaSession||acaBackgroundCancelBusy)return;
+    setAcaBackgroundCancelBusy(true);
+    try{
+      const result=await resumeAcaBackgroundRun(acaSession,{
+        organizationId:tracked.organizationId,agentId:tracked.agentId,
+        conversationId:tracked.conversationId,runId:tracked.run.id,
+      });
+      const run={...tracked.run,status:result.status,canPause:result.canPause,canResume:result.canResume};
+      setAcaBackgroundRun({...tracked,run});
+      setMessages(previous=>previous.map(message=>message.id===messageId
+        ?{...message,text:acaBackgroundRunMessage(run),toolActivity:run.toolActivity,backgroundRun:run}:message));
+    }catch{
+      setMessages(previous=>previous.map(message=>message.id===messageId
+        ?{...message,text:'This ACA task could not be safely resumed. Review its status and activity before starting a new request.',backgroundRun:tracked.run}:message));
+    }finally{setAcaBackgroundCancelBusy(false);}
+  };
   const [flashNotice, setFlashNotice] = useState('');
   const [flashBusy, setFlashBusy] = useState(false);
   const [backendUrl, setBackendUrl] = useState('');
@@ -706,15 +932,215 @@ export default function App() {
   const [acaVerified,setAcaVerified]=useState(false);
   const [acaOrganizations,setAcaOrganizations]=useState<AcaOrganization[]>([]);
   const acaConversationRef=useRef<{scope:string;id:string}|null>(null);
+  const acaConversationGeneration=useRef(0);
+  const acaSessionWriteQueue=useRef<Promise<void>>(Promise.resolve());
+  const storeAcaSessionForGeneration=async(session:AcaSession,generation:number):Promise<boolean>=>{
+    const write=acaSessionWriteQueue.current.then(async()=>{
+      if(generation!==acaConversationGeneration.current)return false;
+      await storeAcaSession(session);
+      return generation===acaConversationGeneration.current;
+    });
+    acaSessionWriteQueue.current=write.then(()=>undefined,()=>undefined);
+    return write;
+  };
+  const [acaRunInBackground,setAcaRunInBackground]=useState(false);
+  const [acaRunBudgetSeconds,setAcaRunBudgetSeconds]=useState(900);
+  const [acaBackgroundRunsEnabled,setAcaBackgroundRunsEnabled]=useState(false);
+  const [acaBackgroundFollowupsEnabled,setAcaBackgroundFollowupsEnabled]=useState(false);
+  const [acaBackgroundRun,setAcaBackgroundRun]=useState<TrackedAcaBackgroundRun|null>(null);
+  const [acaBackgroundCancelBusy,setAcaBackgroundCancelBusy]=useState(false);
+  const [acaNewChatNotice,setAcaNewChatNotice]=useState('');
+  const restoredAcaRunId=useRef<string|null>(null);
+  const restoredAcaTurnId=useRef<string|null>(null);
+  const acaForegroundPolls=useRef(new Map<string,AbortController>());
+  const cancelAcaHistoryRead=useCallback(()=>{acaHistoryPaginationAbort.current?.abort();},[]);
+  const cancelAcaForegroundPolls=useCallback((reason?:string)=>{
+    for(const controller of acaForegroundPolls.current.values())controller.abort();
+    acaForegroundPolls.current.clear();
+    if(reason)setMessages(previous=>previous.map(message=>message.acaTurnStatus==='running'?{
+      ...message,text:reason,agentProgress:undefined,acaTurnStatus:'unavailable',
+    }:message));
+  },[]);
   const [acaEmailInput,setAcaEmailInput]=useState('');
   const [acaPasswordInput,setAcaPasswordInput]=useState('');
   const [acaBusy,setAcaBusy]=useState(false);
   const [acaNotice,setAcaNotice]=useState('');
+  const refreshAcaBackgroundState=async(session:AcaSession)=>{
+    if(!session.organizationId||!session.agentId)return;
+    const generation=acaConversationGeneration.current;
+    const isCurrent=()=>generation===acaConversationGeneration.current;
+    const scope=`${session.origin}:${session.organizationId}:${session.agentId}`;
+    let conversationId=session.chatConversation?.organizationId===session.organizationId&&
+      session.chatConversation.agentId===session.agentId?session.chatConversation.conversationId:undefined;
+    try{
+      const state=await getLatestAcaBackgroundRun(session,{
+        organizationId:session.organizationId,agentId:session.agentId,
+        ...(conversationId?{conversationId}:{}),
+      });
+      if(!isCurrent())return;
+      conversationId=state.conversationId;
+      const checkpoint={organizationId:session.organizationId,agentId:session.agentId,conversationId};
+      acaConversationRef.current={scope,id:conversationId};
+      if(session.chatConversation?.conversationId!==conversationId){
+        const next={...session,chatConversation:checkpoint};
+        if(!await storeAcaSessionForGeneration(next,generation)||!isCurrent())return;
+        setAcaSession(current=>current?.token===session.token?next:current);
+      }
+      if(state.run)restoredAcaTurnId.current=state.run.turnId;
+      setAcaBackgroundRunsEnabled(true);
+      setAcaBackgroundFollowupsEnabled(state.followUpsEnabled);
+      if(state.run&&restoredAcaRunId.current!==state.run.id){
+        restoredAcaRunId.current=state.run.id;
+        const messageId=counter.current++;
+        setAcaBackgroundRun({run:state.run,organizationId:session.organizationId,agentId:session.agentId,
+          conversationId,scope,messageId});
+        setMessages(previous=>[...previous,{id:messageId,speaker:'assistant',
+          text:acaBackgroundRunMessage(state.run!),toolActivity:state.run!.toolActivity,backgroundRun:state.run!}]);
+      }
+    }catch{
+      if(!isCurrent())return;
+      setAcaBackgroundRunsEnabled(false);
+      setAcaBackgroundFollowupsEnabled(false);
+    }
+    try{
+      const snapshot=await getLatestAcaTurnActivity(session,{
+        organizationId:session.organizationId,agentId:session.agentId,...(conversationId?{conversationId}:{}),
+      });
+      if(!isCurrent())return;
+      conversationId=snapshot.conversationId;
+      acaConversationRef.current={scope,id:conversationId};
+      if(session.chatConversation?.conversationId!==conversationId){
+        const next={...session,chatConversation:{organizationId:session.organizationId,agentId:session.agentId,conversationId}};
+        if(!await storeAcaSessionForGeneration(next,generation)||!isCurrent())return;
+        setAcaSession(current=>current?.token===session.token?next:current);
+      }
+      const latestActivity=snapshot.activity;
+      if(latestActivity&&restoredAcaTurnId.current!==latestActivity.turnId){
+        restoredAcaTurnId.current=latestActivity.turnId;
+        if(latestActivity.status==='completed'){
+          const messageId=counter.current++;
+          setMessages(previous=>[...previous,{id:messageId,speaker:'assistant',
+            text:latestActivity.outputText?.trim()||'ACA completed the turn before Nexa could show its answer. Open conversation history to review the saved response.',
+            toolActivity:latestActivity.toolActivity,acaTurnStatus:'completed',acaTurnId:latestActivity.turnId}]);
+        }else{
+          const statusCopy=latestActivity.status==='running'
+            ?'ACA is still working on this turn. Its recorded activity will update here; do not send the request again.'
+            :latestActivity.status==='interrupted'
+              ?'The previous ACA turn was interrupted. Review its recorded steps before continuing.'
+              :'The previous ACA turn failed. Review its recorded steps before retrying.';
+          const messageId=counter.current++;
+          setMessages(previous=>[...previous,{id:messageId,speaker:'assistant',text:statusCopy,
+            agentProgress:latestActivity.status==='running'?'Reconnecting to ACA activity':undefined,
+            toolActivity:latestActivity.toolActivity,acaTurnStatus:latestActivity.status,acaTurnId:latestActivity.turnId}]);
+          if(latestActivity.status==='running')
+            reconcileAcaForegroundTurn(session,conversationId,latestActivity.turnId,messageId);
+        }
+      }
+    }catch{/* Background status and foreground activity are independently gated and recoverable. */}
+  };
+  const reconcileAcaForegroundTurn=(session:AcaSession,conversationId:string,turnId:string,messageId:number)=>{
+    let cursor='0';
+    let toolActivity:AcaChatToolActivity[]=[];
+    restoredAcaTurnId.current=turnId;
+    setMessages(previous=>previous.map(message=>message.id===messageId?{
+      ...message,text:'Checking saved ACA activity. Nexa will not resend the request.',
+      agentProgress:'Reconnecting to ACA activity',acaTurnId:turnId,
+    }:message));
+    const scope=`${session.origin}:${session.organizationId}:${session.agentId}`;
+    const key=`${scope}:${conversationId}:${turnId}`;
+    acaForegroundPolls.current.get(key)?.abort();
+    const controller=new AbortController();
+    acaForegroundPolls.current.set(key,controller);
+    const finish=()=>{
+      if(acaForegroundPolls.current.get(key)===controller)acaForegroundPolls.current.delete(key);
+    };
+    const wait=(milliseconds:number)=>new Promise<void>(resolve=>setTimeout(resolve,milliseconds));
+    const refresh=async()=>{
+      let consecutiveFailures=0;
+      while(!controller.signal.aborted){
+        if(AppState.currentState!=='active'){
+          await wait(5_000);
+          continue;
+        }
+        try{
+          const snapshot=await getLatestAcaTurnActivity(session,{
+            organizationId:session.organizationId,agentId:session.agentId,conversationId,turnId,afterCursor:cursor,
+            signal:controller.signal,
+          });
+          if(controller.signal.aborted)return;
+          const activity=snapshot.activity;
+          if(!activity||activity.turnId!==turnId){
+            setMessages(previous=>previous.map(message=>message.id===messageId?{
+              ...message,text:'ACA no longer has this turn activity available. Review the saved conversation before retrying.',
+              agentProgress:undefined,acaTurnStatus:'unavailable',
+            }:message));
+            finish();return;
+          }
+          cursor=activity.cursor;
+          for(const item of activity.toolActivity){
+            const existing=toolActivity.findIndex(candidate=>candidate.id===item.id);
+            if(existing<0)toolActivity.push(item);else toolActivity[existing]=item;
+          }
+          toolActivity=toolActivity.slice(-MAX_ACA_ACTIVITY_ITEMS);
+          const statusCopy=activity.status==='completed'
+            ?activity.outputText?.trim()||'ACA completed the turn before the stream ended, but no saved answer was available. Review the conversation before retrying.'
+            :activity.status==='running'
+              ?'ACA is still working on this turn. Its recorded activity will update here; do not send the request again.'
+              :activity.status==='interrupted'
+                ?'This ACA turn was interrupted. Review its recorded steps before continuing.'
+                :'This ACA turn failed. Review its recorded steps before retrying.';
+          const isRunning=activity.status==='running';
+          const reconciledTools=isRunning?toolActivity:settleUnfinishedAcaToolActivity(toolActivity);
+          setMessages(previous=>previous.map(message=>{
+            if(message.id!==messageId)return message;
+            const priorTools=message.toolActivity??[];
+            return {...message,text:statusCopy,
+              agentProgress:isRunning?'ACA is working on this turn':undefined,
+              acaTurnStatus:activity.status,
+              toolActivity:reconciledTools.length?reconciledTools:
+                isRunning?message.toolActivity:settleUnfinishedAcaToolActivity(priorTools),
+              acaTurnId:turnId};
+          }));
+          if(activity.status!=='running'){finish();return;}
+          consecutiveFailures=0;
+        }catch(error){
+          if(controller.signal.aborted){finish();return;}
+          if(error instanceof AcaChatRequestError&&[401,403].includes(error.httpStatus)){
+            setAcaVerified(false);
+            setAcaNotice(error.httpStatus===401
+              ?'ACA session expired or was revoked. Reconnect before continuing this turn.'
+              :'ACA access changed. Refresh the authorized organization and agent before continuing this turn.');
+            setMessages(previous=>previous.map(message=>message.id===messageId?{
+              ...message,text:'ACA access changed before this turn could be reconciled. Reconnect and review its saved history before retrying.',
+              agentProgress:undefined,acaTurnStatus:'unavailable',
+            }:message));
+            finish();return;
+          }
+          consecutiveFailures=Math.min(consecutiveFailures+1,4);
+          setMessages(previous=>previous.map(message=>message.id===messageId?{
+            ...message,text:'Connection to ACA activity was interrupted. Nexa is reconnecting without resending the request.',
+            agentProgress:'Reconnecting to ACA activity',
+          }:message));
+        }
+        const delay=consecutiveFailures===0?2_500:Math.min(15_000,1_000*2**consecutiveFailures);
+        await wait(delay);
+      }
+      finish();
+    };
+    void refresh();
+    return ()=>{controller.abort();finish();};
+  };
+  useEffect(()=>()=>{cancelAcaForegroundPolls();cancelAcaHistoryRead();},[cancelAcaForegroundPolls,cancelAcaHistoryRead]);
+  useEffect(()=>{if(!engine.live){
+    cancelAcaForegroundPolls('Nexa stopped monitoring this ACA turn. Reconnect to refresh its saved status.');
+    cancelAcaHistoryRead();
+  }},[engine.live,cancelAcaForegroundPolls,cancelAcaHistoryRead]);
   useEffect(()=>{
     if(!engine.live || !acaVaultAvailable())return;
     let active=true;
     void loadAcaSession().then(async(session)=>{
       if(!active || !session)return;
+      const generation=++acaConversationGeneration.current;
       acaConversationRef.current=null;
       // A stored token is not proof that membership/agent access is still valid.
       setAcaSession(session);
@@ -726,13 +1152,14 @@ export default function App() {
           !authorizedAcaSelection(session,targets);
         if(staleTarget){
           const withoutTarget={...session,organizationId:'',agentId:'',chatConversation:undefined};
-          await storeAcaSession(withoutTarget);
-          if(!active)return;
+          if(!await storeAcaSessionForGeneration(withoutTarget,generation)||!active)return;
           setAcaSession(withoutTarget);
           setAcaNotice('Your saved ACA organization or agent access changed. Select an authorized source again.');
         }
         setAcaOrganizations(targets);
         setAcaVerified(true);
+        if(!staleTarget&&session.organizationId&&session.agentId)
+          await refreshAcaBackgroundState(session);
       } catch {
         if(active){
           setAcaVerified(false);
@@ -741,8 +1168,117 @@ export default function App() {
         }
       }
     }).catch(()=>{if(active)setAcaNotice('ACA secure storage is unavailable.');});
-    return ()=>{active=false;};
+    return ()=>{active=false;acaConversationGeneration.current+=1;};
   },[engine.live]);
+  useEffect(()=>{
+    const tracked=acaBackgroundRun;
+    const activeStatuses=['queued','running','pause_requested','cancel_requested'];
+    const waitingForFollowUp=tracked?.run.status==='completed'&&
+      (tracked.run.followUp?.status==='queued'||tracked.run.followUp?.status==='promoted');
+    if(!tracked||!acaSession||!acaVerified||
+      (!activeStatuses.includes(tracked.run.status)&&!waitingForFollowUp))return;
+    let active=true;
+    let inFlight=false;
+    let consecutiveFailures=0;
+    let timer:ReturnType<typeof setTimeout>|null=null;
+    const controller=new AbortController();
+    const showRunSnapshot=(run:AcaBackgroundRun,pollingNotice?:string)=>{
+      setAcaBackgroundRun(current=>current?.run.id===run.id?{...current,run,pollingNotice}:current);
+      setMessages(previous=>previous.map(message=>message.id===tracked.messageId
+        ?{...message,text:acaBackgroundRunMessage(run),toolActivity:run.toolActivity,backgroundRun:run}
+        :message));
+    };
+    const schedule=(delay:number)=>{
+      if(!active||AppState.currentState!=='active')return;
+      if(timer)clearTimeout(timer);
+      timer=setTimeout(()=>{timer=null;void poll();},delay);
+    };
+    const poll=async()=>{
+      if(!active||inFlight)return;
+      if(AppState.currentState!=='active')return;
+      inFlight=true;
+      let nextDelay=2_500;
+      let keepPolling=true;
+      let observedRun:AcaBackgroundRun|undefined;
+      try{
+        const run=await getAcaBackgroundRun(acaSession,{
+          organizationId:tracked.organizationId,agentId:tracked.agentId,
+          conversationId:tracked.conversationId,runId:tracked.run.id,signal:controller.signal,
+        });
+        if(!active)return;
+        observedRun=run;
+        consecutiveFailures=0;
+        restoredAcaTurnId.current=run.turnId;
+        if(activeStatuses.includes(run.status)){
+          showRunSnapshot(run);
+        }else{
+          const latest=await getLatestAcaBackgroundRun(acaSession,{
+            organizationId:tracked.organizationId,agentId:tracked.agentId,conversationId:tracked.conversationId,
+            signal:controller.signal,
+          });
+          if(!active)return;
+          setAcaBackgroundFollowupsEnabled(latest.followUpsEnabled);
+          showRunSnapshot(run);
+          if(latest.run&&latest.run.id!==run.id){
+            keepPolling=false;
+            if(restoredAcaRunId.current!==latest.run.id){
+              restoredAcaRunId.current=latest.run.id;
+              restoredAcaTurnId.current=latest.run.turnId;
+              const messageId=counter.current++;
+              setAcaBackgroundRun({run:latest.run,organizationId:tracked.organizationId,agentId:tracked.agentId,
+                conversationId:tracked.conversationId,scope:tracked.scope,messageId});
+              setMessages(previous=>[...previous,{id:messageId,speaker:'assistant',text:acaBackgroundRunMessage(latest.run!),
+                toolActivity:latest.run!.toolActivity,backgroundRun:latest.run!}]);
+            }
+          }else if(latest.run){
+            showRunSnapshot(latest.run);
+            keepPolling=latest.run.status==='completed'&&
+              (latest.run.followUp?.status==='queued'||latest.run.followUp?.status==='promoted');
+          }else{
+            keepPolling=false;
+          }
+        }
+      }catch(error){
+        if(!active||controller.signal.aborted)return;
+        if(error instanceof AcaChatRequestError&&[401,403].includes(error.httpStatus)){
+          const notice=error.httpStatus===401
+            ?'ACA session expired. Reconnect to refresh this task.'
+            :'ACA access changed. Refresh your authorized organization and agent to refresh this task.';
+          if(observedRun)showRunSnapshot(observedRun,notice);
+          else setAcaBackgroundRun(current=>current?.run.id===tracked.run.id?{...current,pollingNotice:notice}:current);
+          setAcaNotice(notice);
+          setAcaVerified(false);
+          keepPolling=false;
+        }else{
+          consecutiveFailures=Math.min(consecutiveFailures+1,4);
+          nextDelay=Math.min(15_000,1_000*2**consecutiveFailures);
+          const seconds=Math.ceil(nextDelay/1_000);
+          const notice=`Connection to ACA was interrupted. Retrying in ${seconds} seconds.`;
+          if(observedRun)showRunSnapshot(observedRun,notice);
+          else setAcaBackgroundRun(current=>current?.run.id===tracked.run.id
+            ?{...current,pollingNotice:notice}:current);
+        }
+      }finally{
+        inFlight=false;
+        if(keepPolling)schedule(nextDelay);
+      }
+    };
+    void poll();
+    const appStateListener=AppState.addEventListener('change',state=>{
+      if(state==='active'){
+        if(timer){clearTimeout(timer);timer=null;}
+        void poll();
+      }else if(timer){
+        clearTimeout(timer);timer=null;
+      }
+    });
+    return ()=>{
+      active=false;
+      if(timer)clearTimeout(timer);
+      controller.abort();
+      appStateListener.remove();
+    };
+  },[acaBackgroundRun?.run.id,acaBackgroundRun?.run.status,acaSession,acaVerified]);
   const connectAcaAccount=async()=>{
     if(acaBusy || running || !acaVaultAvailable())return;
     setAcaBusy(true);setAcaNotice('');
@@ -751,15 +1287,18 @@ export default function App() {
       // A login alone does not establish a usable business Chat connection.
       // Verify the current member/agent targets before showing Connected.
       provisional=await connectAca(acaEmailInput,acaPasswordInput);
+      const generation=++acaConversationGeneration.current;
       acaConversationRef.current=null;
       const organizations=await acaTargets(provisional);
       const selectable=organizations.flatMap(org=>org.agents.map(agent=>({org,agent})));
       const selected=selectable.length===1
         ?{...provisional,organizationId:selectable[0]!.org.id,agentId:selectable[0]!.agent.id}:provisional;
-      if(selected!==provisional)await storeAcaSession(selected);
+      if(selected!==provisional&&!await storeAcaSessionForGeneration(selected,generation))
+        throw new Error('ACA connection changed while its secure session was being saved.');
       setAcaOrganizations(organizations);
       setAcaSession(selected);
       setAcaVerified(true);
+      if(selected.organizationId&&selected.agentId)void refreshAcaBackgroundState(selected);
       provisional=null; // Ownership transferred to the verified UI session.
       setAcaNotice(selectable.length
         ? 'Connected. Select an organization and agent below to enable read-only ACA business Chat.'
@@ -796,7 +1335,14 @@ export default function App() {
     try {
       const sameTarget=acaSession.organizationId===organizationId&&acaSession.agentId===agentId;
       const next={...acaSession,organizationId,agentId,chatConversation:sameTarget?acaSession.chatConversation:undefined};
-      await storeAcaSession(next);acaConversationRef.current=null;setAcaSession(next);
+      const generation=++acaConversationGeneration.current;
+      if(!sameTarget)cancelAcaHistoryRead();
+      if(!await storeAcaSessionForGeneration(next,generation))return;
+      acaConversationRef.current=null;
+      if(!sameTarget){cancelAcaForegroundPolls('ACA monitoring stopped because you switched organization or agent. Reconnect to review the saved turn.');setAcaBackgroundRun(null);setAcaRunInBackground(false);restoredAcaRunId.current=null;restoredAcaTurnId.current=null;}
+      setAcaSession(next);
+      if(!sameTarget)setAcaBackgroundRunsEnabled(false);
+      void refreshAcaBackgroundState(next);
       setAcaNotice('ACA business source selected. Chat reads use this agent’s saved tools and configuration.');
     }catch{setAcaNotice('Cannot save the selected ACA organization/agent on this phone.');}
     finally{setAcaBusy(false);}
@@ -804,9 +1350,15 @@ export default function App() {
   const disconnectAcaAccount=async()=>{
     if(acaBusy || running)return;
     setAcaBusy(true);
+    cancelAcaHistoryRead();
     try{
+      const generation=++acaConversationGeneration.current;
+      await acaSessionWriteQueue.current;
       const {serverRevoked}=await disconnectAca(acaSession);
       acaConversationRef.current=null;setAcaSession(null);setAcaVerified(false);setAcaOrganizations([]);setAcaEmailInput('');
+      cancelAcaForegroundPolls('ACA was disconnected. Reconnect to review the saved turn status.');
+      setAcaBackgroundRun(null);setAcaRunInBackground(false);restoredAcaRunId.current=null;restoredAcaTurnId.current=null;
+      setAcaBackgroundRunsEnabled(false);
       setAcaNotice(serverRevoked
         ? 'ACA session revoked and removed from this device.'
         : 'ACA was removed from this phone, but server revocation could not be verified. The old session may remain valid until expiry.');
@@ -815,6 +1367,11 @@ export default function App() {
     finally{setAcaPasswordInput('');setAcaBusy(false);}
   };
   const [recovered, setRecovered] = useState<SessionCheckpoint | null>(null);
+  const [journalRecoveryReady,setJournalRecoveryReady]=useState(false);
+  const [journalRecoveryError,setJournalRecoveryError]=useState(false);
+  const [journalRecoveryRetry,setJournalRecoveryRetry]=useState(0);
+  const [recoveryActionBusy,setRecoveryActionBusy]=useState(false);
+  const recoveryActionBusyRef=useRef(false);
   const [pendingApproval, setPendingApproval] = useState<PendingActionApproval | null>(null);
   const pendingApprovalRef=useRef<PendingActionApproval|null>(null);
   const [listening, setListening] = useState(false);
@@ -1280,27 +1837,238 @@ export default function App() {
     setTab('chat');
   };
   const voiceInProgress = useRef(false);
+  const assistantChatHandoffQueue=useRef<Array<{id:string;request:string}>>([]);
+  const assistantChatHandoffSeen=useRef<string[]>([]);
+  const assistantChatHandoffBusy=useRef(false);
+  const sendAdmissionBusy=useRef(false);
+  const [assistantChatHandoffRevision,setAssistantChatHandoffRevision]=useState(0);
   const voiceEnabled = engine.live && (voiceBridgeAvailable() || sarvamSpeechAvailable());
   const counter = useRef(2);
+  const newChatInFlight=useRef(false);
+  const [newChatPending,setNewChatPending]=useState(false);
   const activeAbort = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    if (!engine.live) return;
-    let active = true;
-    readLastAndroidSession().then(last => {
-      if (!active || !last || !['running', 'awaiting_approval'].includes(last.status)) return;
-      setRecovered(last);
-      if (last.status === 'awaiting_approval' && last.pendingCall) {
-        setPendingApproval({
-          sessionId: last.sessionId, request: last.request,
-          callId: last.pendingCall.callId,
-          fingerprint: approvalFingerprint(last.pendingCall, last.sessionId),
-          toolId: last.pendingCall.toolId, args: last.pendingCall.input
+  const ensureChatSessionLoaded=():Promise<void>=>{
+    if(chatSessionReady.current)return Promise.resolve();
+    if(!chatSessionLoad.current){
+      chatSessionLoad.current=(async()=>{
+        const session=await activeLocalChatSession();
+        if(!session)return;
+        chatLogSession.current=session;
+        const context=await recentLocalChatContext(session).catch(()=>[]);
+        if(context.length){
+          setMessages(previous=>{
+            if(previous.some(message=>!message.backgroundRun))return previous;
+            const restored=context.map(entry=>({id:counter.current++,speaker:entry.role,text:entry.text}));
+            return [...restored,...previous];
+          });
+        }
+      })().finally(()=>{chatSessionReady.current=true;});
+    }
+    return chatSessionLoad.current;
+  };
+  const startNewChat=async()=>{
+    if(newChatInFlight.current)return;
+    newChatInFlight.current=true;
+    setNewChatPending(true);
+    acaHistoryPaginationAbort.current?.abort();
+    acaHistoryPrependAnchor.current=null;
+    let acaSessionToRefresh:AcaSession|null=null;
+    try{
+      await ensureChatSessionLoaded().catch(()=>{});
+      setAcaNewChatNotice('');
+      const shouldStartAcaConversation=remoteActive||Boolean(acaSession&&acaVerified&&
+        authorizedAcaSelection(acaSession,acaOrganizations));
+      if(shouldStartAcaConversation){
+        if(!acaSession||!acaVerified||!authorizedAcaSelection(acaSession,acaOrganizations)){
+          setAcaNewChatNotice('Verify the ACA connection and selected assistant before starting a new ACA conversation.');
+          return;
+        }
+        // Fence status requests for the old chat while the new ACA conversation
+        // is being created. The durable ACA run and approvals remain server-owned.
+        const generation=++acaConversationGeneration.current;
+        const scope=`${acaSession.origin}:${acaSession.organizationId}:${acaSession.agentId}`;
+        const savedConversation=acaSession.chatConversation;
+        const currentConversationId=acaConversationRef.current?.scope===scope
+          ?acaConversationRef.current.id
+          :savedConversation?.organizationId===acaSession.organizationId&&savedConversation.agentId===acaSession.agentId
+            ?savedConversation.conversationId:undefined;
+        try{
+          const created=await createAcaChatConversation(acaSession,{
+            organizationId:acaSession.organizationId,agentId:acaSession.agentId,
+            ...(currentConversationId?{currentConversationId}:{}),
+          });
+          const next={...acaSession,chatConversation:{organizationId:acaSession.organizationId,
+            agentId:acaSession.agentId,conversationId:created.conversationId}};
+          if(!await storeAcaSessionForGeneration(next,generation))return;
+          acaConversationRef.current={scope,id:created.conversationId};
+          restoredAcaRunId.current=null;
+          restoredAcaTurnId.current=null;
+          cancelAcaForegroundPolls();
+          setAcaBackgroundRun(null);
+          setAcaBackgroundCancelBusy(false);
+          setAcaBackgroundRunsEnabled(false);
+          setAcaBackgroundFollowupsEnabled(false);
+          setAcaRunInBackground(false);
+          setAcaSession(current=>current?.token===acaSession.token?next:current);
+          acaSessionToRefresh=next;
+        }catch{
+          setAcaNewChatNotice('ACA could not start a new conversation. Review the server connection and try again.');
+          return;
+        }
+      }
+      const session=await beginNewLocalChatSession();
+      chatLogSession.current=session??('chat-'+Date.now()+'-'+Math.random().toString(36).slice(2,10));
+      chatSessionReady.current=true;
+      chatSessionLoad.current=Promise.resolve();
+      setAcaHistoryPagination(null);
+      setAcaHistoryPaginationError('');
+      setMessages([]);setInput('');setEvents([]);
+      if(acaSessionToRefresh)void refreshAcaBackgroundState(acaSessionToRefresh);
+    }finally{
+      newChatInFlight.current=false;
+      setNewChatPending(false);
+    }
+  };
+  const openAcaConversation=async(summary:AcaChatConversationSummary,signal:AbortSignal)=>{
+    const session=acaSession;
+    if(!session||!acaVerified||!authorizedAcaSelection(session,acaOrganizations)||
+      summary.organizationId!==session.organizationId||summary.agentId!==session.agentId){
+      throw new Error('Refresh the verified ACA organization and assistant before opening this conversation.');
+    }
+    if(running||pendingApproval||recovered){
+      throw new Error('Finish or resolve the current foreground request before switching ACA conversations.');
+    }
+    acaHistoryPaginationAbort.current?.abort();
+    acaHistoryPrependAnchor.current=null;
+    const generation=++acaConversationGeneration.current;
+    const scope=`${session.origin}:${session.organizationId}:${session.agentId}`;
+    const page=await getAcaConversationHistory(session,{
+      organizationId:summary.organizationId,agentId:summary.agentId,
+      conversationId:summary.id,signal,
+    });
+    if(signal.aborted||generation!==acaConversationGeneration.current){
+      throw new Error('Conversation switch was canceled.');
+    }
+    if(acaSession?.token!==session.token||acaSession.organizationId!==summary.organizationId||
+      acaSession.agentId!==summary.agentId){
+      throw new Error('The ACA selection changed while this conversation was opening. Try again.');
+    }
+    const next={...session,chatConversation:{organizationId:summary.organizationId,
+      agentId:summary.agentId,conversationId:summary.id}};
+    await storeAcaSessionForGeneration(next,generation);
+    if(signal.aborted||generation!==acaConversationGeneration.current){
+      if(signal.aborted&&generation===acaConversationGeneration.current)
+        await storeAcaSessionForGeneration(session,generation).catch(()=>false);
+      throw new Error('Conversation switch was canceled.');
+    }
+    acaConversationRef.current={scope,id:summary.id};
+    restoredAcaRunId.current=null;
+    restoredAcaTurnId.current=null;
+    cancelAcaForegroundPolls();
+    setAcaBackgroundRun(null);
+    setAcaBackgroundCancelBusy(false);
+    setAcaBackgroundRunsEnabled(false);
+    setAcaBackgroundFollowupsEnabled(false);
+    setAcaRunInBackground(false);
+    setAcaSession(current=>current?.token===session.token?next:current);
+    setAcaHistoryPagination({conversationId:summary.id,beforeMessageId:page.nextBeforeMessageId,hasMore:page.hasMore});
+    setAcaHistoryPaginationError('');
+    setMessages(page.messages.map(message=>({
+      id:counter.current++,speaker:message.role,text:message.content,acaHistoryMessageId:message.id,
+      ...(message.truncated?{historyTruncated:true}:{}),
+    })));
+    setInput('');
+    setEvents([]);
+    setAcaNewChatNotice('');
+    chatForceLatest.current=true;
+    chatFollowingLatest.current=true;
+    setShowChatLatest(false);
+    void refreshAcaBackgroundState(next);
+  };
+  const loadOlderAcaHistory=async()=>{
+    const session=acaSession;
+    const pagination=acaHistoryPagination;
+    if(!session||!pagination?.hasMore||!pagination.beforeMessageId||!acaVerified||
+      !authorizedAcaSelection(session,acaOrganizations)||running||acaHistoryPaginationBusyRef.current)return;
+    const generation=acaConversationGeneration.current;
+    const conversationId=pagination.conversationId;
+    const requestCursor=pagination.beforeMessageId;
+    const controller=new AbortController();
+    acaHistoryPaginationAbort.current=controller;
+    acaHistoryPaginationBusyRef.current=true;
+    setAcaHistoryPaginationBusy(true);
+    setAcaHistoryPaginationError('');
+    try{
+      const page=await getAcaConversationHistory(session,{
+        organizationId:session.organizationId,agentId:session.agentId,conversationId,
+        beforeMessageId:requestCursor,signal:controller.signal,
+      });
+      if(controller.signal.aborted||generation!==acaConversationGeneration.current||acaSession?.token!==session.token||
+        acaSession.chatConversation?.conversationId!==conversationId)return;
+      const existingIds=new Set(messages.flatMap(message=>message.acaHistoryMessageId?[message.acaHistoryMessageId]:[]));
+      const older=page.messages.filter(message=>!existingIds.has(message.id)).map(message=>({
+        id:counter.current++,speaker:message.role,text:message.content,acaHistoryMessageId:message.id,
+        ...(message.truncated?{historyTruncated:true as const}:{}),
+      }));
+      if(older.length){
+        acaHistoryPrependAnchor.current={contentHeight:chatLastContentHeight.current,offsetY:chatScrollOffset.current};
+        chatFollowingLatest.current=false;
+        setShowChatLatest(true);
+        setMessages(current=>{
+          const knownIds=new Set(current.flatMap(message=>message.acaHistoryMessageId?[message.acaHistoryMessageId]:[]));
+          const uniqueOlder=older.filter(message=>!knownIds.has(message.acaHistoryMessageId));
+          return uniqueOlder.length?[...uniqueOlder,...current]:current;
         });
       }
-    }).catch(() => { /* secure journal failures block tool execution later */ });
+      setAcaHistoryPagination({conversationId,beforeMessageId:page.nextBeforeMessageId,hasMore:page.hasMore});
+    }catch(error){
+      if(!controller.signal.aborted&&generation===acaConversationGeneration.current)
+        setAcaHistoryPaginationError(error instanceof Error?error.message:'Earlier ACA messages could not be loaded.');
+    }finally{
+      if(acaHistoryPaginationAbort.current===controller)acaHistoryPaginationAbort.current=null;
+      acaHistoryPaginationBusyRef.current=false;
+      setAcaHistoryPaginationBusy(false);
+    }
+  };
+  useEffect(()=>{void ensureChatSessionLoaded();},[]);
+
+  useEffect(() => {
+    if (!engine.live) {setJournalRecoveryReady(false);return;}
+    let active = true;
+    setJournalRecoveryReady(false);
+    setJournalRecoveryError(false);
+    readLastAndroidSession().then(async last => {
+      if (!active) return;
+      if (!last || !['running', 'awaiting_approval','outcome_unknown'].includes(last.status)) {
+        setRecovered(null);setPendingApproval(null);pendingApprovalRef.current=null;setEvents([]);
+        return;
+      }
+      let checkpoint=last;
+      if(checkpointMayHaveUnknownOutcome(last)){
+        checkpoint={...last,version:2,status:'outcome_unknown',updatedAt:Date.now()};
+        await androidActionJournal.saveSession(checkpoint).catch(()=>{});
+      }
+      if (!active) return;
+      setRecovered(checkpoint);
+      setEvents(restoredAgentTrace(checkpoint,new Set(engine.registry.describe().map(tool=>tool.id))));
+      if (checkpoint.status === 'awaiting_approval' && checkpoint.pendingCall) {
+        const approval={
+          sessionId: checkpoint.sessionId, request: checkpoint.request,
+          callId: checkpoint.pendingCall.callId,
+          fingerprint: approvalFingerprint(checkpoint.pendingCall, checkpoint.sessionId),
+          toolId: checkpoint.pendingCall.toolId, args: checkpoint.pendingCall.input
+        };
+        pendingApprovalRef.current=approval;
+        setPendingApproval({
+          ...approval
+        });
+      } else {
+        pendingApprovalRef.current=null;setPendingApproval(null);
+      }
+    }).then(()=>{if(active){setJournalRecoveryError(false);setJournalRecoveryReady(true);}})
+      .catch(()=>{if(active){setJournalRecoveryError(true);setJournalRecoveryReady(false);}});
     return () => { active = false; };
-  }, [engine.live]);
+  }, [engine.live,journalRecoveryRetry]);
   useEffect(() => {
     if (!engine.live || !providerVaultAvailable()) return;
     let active = true;
@@ -1480,19 +2248,6 @@ export default function App() {
     catch{setVoiceNotice('Unable to request a stop. Use the Android voice notification Stop action.');}
     finally{setLiveVoiceBusy(false);}
   };
-  const reviewLiveAppAction=async(approve:boolean)=>{
-    if(liveVoiceBusy || !liveVoiceStatus.pendingAppApproval)return;
-    setLiveVoiceBusy(true);
-    try {
-      await decideOwnerLiveAppAction(approve);
-      setVoiceNotice(approve
-        ? 'App-open request authorized once. Android launch is requested, not independently verified.'
-        : 'You denied the app action. Nothing was opened.');
-      setLiveVoiceStatus(await getLiveVoiceStatus());
-    }catch{
-      setVoiceNotice('Cannot complete approval. Keep Nexa Voice visible, or deny and restart the session.');
-    }finally{setLiveVoiceBusy(false);}
-  };
   const openScreenSettings=async()=>{
     try {await openScreenAssistSettings();
       setScreenAssistNotice(screenAssistSetupNotice);}
@@ -1662,8 +2417,9 @@ export default function App() {
     setMessages(prev => [...prev, { id: counter.current++, speaker, text }]);
     if(speaker==='assistant' && overlayReplyToken.current!==null)
       overlayReplyMessage.current=text;
-    if(historyAvailable()) void appendConversation(chatLogSession.current,'chat',
-      activeProvider?.provider??'local',speaker,text).catch(()=>{});
+    if(historyAvailable()) return appendConversation(chatLogSession.current,'chat',
+      remoteActive?'aca':activeProvider?'byok_'+activeProvider.provider:'local',speaker,text).catch(()=>false);
+    return Promise.resolve(false);
   };
   const deliverSharedOverlayReply=async(token:string,response:string)=>{
     if(overlayReplyToken.current!==token)return false;
@@ -1800,14 +2556,30 @@ export default function App() {
     setBackendError('');
   };
   const send = async (
-    value: string = input,restore?: SessionCheckpoint,sharedOverlayToken?:string
+    value: string = input,restore?: SessionCheckpoint,sharedOverlayToken?:string,
+    assistantHandoff=false,backgroundAcaRequest=false
   ) => {
     setTab('chat');
     const request = value.trim();
-    if (!request || running || listening || voiceInProgress.current || activeAbort.current) return;
-    const selectedPermissionMode=engine.live
-      ? await getVoicePermissionMode().catch(()=>'ask_every_time' as VoicePermissionMode)
-      : 'ask_every_time';
+    if (!request || running || listening || voiceInProgress.current || activeAbort.current ||
+      sendAdmissionBusy.current ||
+      (assistantChatHandoffBusy.current&&!assistantHandoff)) return;
+    chatForceLatest.current=true;
+    chatFollowingLatest.current=true;
+    setShowChatLatest(false);
+    if(!assistantHandoff)sendAdmissionBusy.current=true;
+    await ensureChatSessionLoaded().catch(()=>{});
+    let selectedPermissionMode:VoicePermissionMode;
+    try{
+      selectedPermissionMode=engine.live
+        ? await getVoicePermissionMode().catch(()=>'ask_every_time' as VoicePermissionMode)
+        : 'ask_every_time';
+    }finally{
+      if(!assistantHandoff){
+        sendAdmissionBusy.current=false;
+        setAssistantChatHandoffRevision(current=>current+1);
+      }
+    }
     const fullAccessMode=selectedPermissionMode==='full_access';
     if(sharedOverlayToken){
       overlayApprovalRequestRef.current=null;
@@ -1815,24 +2587,18 @@ export default function App() {
     }
     const whatsappPreview=parseReviewedWhatsAppIntent(request);
     // ACA business requests always use the server's canonical identity,
-    // configuration, tools and conversation. Writes and mixed business/device
-    // tasks stop here, so the local provider and native harness cannot guess.
+    // configuration, tool registry and conversation. The server makes the
+    // final permission and approval decisions for every registered operation.
     const acaBusinessIntent=!restore?classifyAcaBusinessIntent(request):null;
     if(acaBusinessIntent){
       setInput('');setEvents([]);
-      const showBusinessMessage=(speaker:ChatMessage['speaker'],text:string)=>{
+      const showBusinessMessage=(speaker:ChatMessage['speaker'],text:string,agentProgressStartedAt?:number)=>{
         const id=counter.current++;
-        setMessages(prev=>[...prev,{id,speaker,text}]);
+        setMessages(prev=>[...prev,{id,speaker,text,...(agentProgressStartedAt!==undefined?{agentProgressStartedAt}:{})}]);
         if(speaker==='assistant'&&overlayReplyToken.current!==null)overlayReplyMessage.current=text;
         return id;
       };
       showBusinessMessage('user',request);
-      if(acaBusinessIntent.kind==='business_write'){
-        const response='ACA business actions are read-only in this Nexa release. No email, WhatsApp, schedule, account or agent change was performed.';
-        showBusinessMessage('assistant',response);
-        if(sharedOverlayToken)await deliverSharedOverlayReply(sharedOverlayToken,response);
-        return;
-      }
       if(acaBusinessIntent.kind==='mixed_request'){
         const response='This request combines ACA business work with direct screen control. Please send those as two separate requests; no action was performed.';
         showBusinessMessage('assistant',response);
@@ -1863,6 +2629,26 @@ export default function App() {
         if(sharedOverlayToken)await deliverSharedOverlayReply(sharedOverlayToken,response);
         return;
       }
+      if(acaBackgroundRunActive){
+        const statusMessageId=showBusinessMessage('assistant','Queuing this as the next ACA task…');
+        if(acaBackgroundRun?.run.followUp?.status==='queued'){
+          setMessages(previous=>previous.map(message=>message.id===statusMessageId
+            ?{...message,text:'A follow-up is already queued for this ACA run. Cancel it or wait for it to start before adding another.'}:message));
+          if(sharedOverlayToken)await deliverSharedOverlayReply(sharedOverlayToken,'An ACA follow-up is already queued for this run.');
+          return;
+        }
+        if(!acaBackgroundFollowupsEnabled||!acaBackgroundRun?.run.canCancel){
+          const response='An ACA task is already active here. This workspace does not currently allow a queued follow-up, so no new task was added. Wait or cancel the active task.';
+          setMessages(previous=>previous.map(message=>message.id===statusMessageId?{...message,text:response}:message));
+          if(sharedOverlayToken)await deliverSharedOverlayReply(sharedOverlayToken,response);
+          return;
+        }
+        const queued=await queueAcaBackgroundFollowUp(request,statusMessageId);
+        if(sharedOverlayToken)await deliverSharedOverlayReply(sharedOverlayToken,queued
+          ?'The ACA follow-up was queued for after the current task.'
+          :'The ACA follow-up was not queued. Check the chat for the reason.');
+        return;
+      }
       const businessScope=`${acaSession.origin}:${acaSession.organizationId}:${acaSession.agentId}`;
       const savedConversation=acaSession.chatConversation;
       const previous=acaConversationRef.current ?? (savedConversation&&
@@ -1871,10 +2657,15 @@ export default function App() {
           ?{scope:businessScope,id:savedConversation.conversationId}:null);
       const conversationId=previous?.scope===businessScope?previous.id:undefined;
       const businessAbort=new AbortController();
-      activeAbort.current=businessAbort;setRunning(true);
+      activeAbort.current=businessAbort;setRunning(true);setStopRequested(false);
+      if(backgroundAcaRequest)setAcaRunInBackground(false);
       let reply='';
       let streamError='';
-      const replyMessageId=showBusinessMessage('assistant','Connecting to ACA…');
+      let queuedBackgroundRun=false;
+      let businessTurnId:string|undefined;
+      let businessConversationId=conversationId;
+      let turnNeedsReconciliation=false;
+      const replyMessageId=showBusinessMessage('assistant','Connecting to ACA…',Date.now());
       const updateBusinessReply=(text:string)=>{
         setMessages(prev=>prev.map(message=>message.id===replyMessageId?{...message,text}:message));
         if(overlayReplyToken.current!==null)overlayReplyMessage.current=text;
@@ -1885,15 +2676,66 @@ export default function App() {
           agentId:acaSession.agentId,
           ...(conversationId?{conversationId}:{}),
           message:request,
+          ...(backgroundAcaRequest?{runInBackground:true,runBudgetSeconds:acaRunBudgetSeconds}:{}),
           signal:businessAbort.signal,
         },event=>{
           if(event.type==='conversation'||event.type==='done'){
+            businessConversationId=event.conversationId;
+            if(event.type==='conversation'&&event.turnId){businessTurnId=event.turnId;restoredAcaTurnId.current=event.turnId;}
+            if(acaConversationRef.current?.scope!==businessScope||acaConversationRef.current.id!==event.conversationId)
+              acaConversationGeneration.current+=1;
             acaConversationRef.current={scope:businessScope,id:event.conversationId};
-            void storeAcaSession({...acaSession,chatConversation:{
+            const checkpoint={
               organizationId:acaSession.organizationId,agentId:acaSession.agentId,
               conversationId:event.conversationId,
-            }}).catch(()=>{});
+            };
+            void storeAcaSession({...acaSession,chatConversation:checkpoint}).catch(()=>{});
+            setAcaSession(current=>current?.token===acaSession.token&&
+              current.organizationId===acaSession.organizationId&&current.agentId===acaSession.agentId
+              ?{...current,chatConversation:checkpoint}:current);
+            if(event.type==='done'&&!event.backgroundRun){
+              setMessages(prev=>prev.map(message=>message.id===replyMessageId
+                ?{...message,agentProgress:undefined,agentProgressStartedAt:undefined,
+                  toolActivity:settleUnfinishedAcaToolActivity(message.toolActivity??[])}:message));
+            }
+            if(event.type==='done'&&event.backgroundRun){
+              queuedBackgroundRun=true;
+              if(event.runId){
+                const run:AcaBackgroundRun={id:event.runId,turnId:businessTurnId??event.runId,status:'queued',canCancel:true,canPause:true,canResume:false,
+                  maxRunSeconds:event.maxRunSeconds??acaRunBudgetSeconds,toolActivity:[]};
+                restoredAcaRunId.current=event.runId;
+                restoredAcaTurnId.current=run.turnId;
+                setAcaBackgroundRun({run,organizationId:acaSession.organizationId,agentId:acaSession.agentId,
+                  conversationId:event.conversationId,scope:businessScope,messageId:replyMessageId});
+                setMessages(prev=>prev.map(message=>message.id===replyMessageId
+                  ?{...message,text:acaBackgroundRunMessage(run),agentProgress:undefined,agentProgressStartedAt:undefined,backgroundRun:run}:message));
+              }
+            }
+          }else if(event.type==='queued'){
+            queuedBackgroundRun=true;
+            acaConversationRef.current={scope:businessScope,id:event.conversationId};
+            const run:AcaBackgroundRun={id:event.runId,turnId:businessTurnId??event.runId,status:'queued',canCancel:true,canPause:true,canResume:false,
+              maxRunSeconds:event.maxRunSeconds??acaRunBudgetSeconds,toolActivity:[]};
+            restoredAcaRunId.current=event.runId;
+            restoredAcaTurnId.current=run.turnId;
+            setAcaBackgroundRun({run,organizationId:acaSession.organizationId,agentId:acaSession.agentId,
+              conversationId:event.conversationId,scope:businessScope,messageId:replyMessageId});
+            setMessages(prev=>prev.map(message=>message.id===replyMessageId
+              ?{...message,text:acaBackgroundRunMessage(run),agentProgress:undefined,agentProgressStartedAt:undefined,backgroundRun:run}:message));
+            setAcaRunInBackground(false);
           }else if(event.type==='status'||event.type==='progress'){
+            const label=acaProgressLabel(event.phase);
+            if(label)setMessages(prev=>prev.map(message=>message.id===replyMessageId
+              ?{...message,agentProgress:label}:message));
+            if(!reply)updateBusinessReply('ACA is working on your request…');
+          }else if(event.type==='tool'){
+            setMessages(prev=>prev.map(message=>{
+              if(message.id!==replyMessageId)return message;
+              const current=message.toolActivity??[];
+              const index=current.findIndex(activity=>activity.id===event.id);
+              const toolActivity=index<0?[...current,event]:current.map((activity,i)=>i===index?event:activity);
+              return {...message,toolActivity:toolActivity.slice(-MAX_ACA_ACTIVITY_ITEMS)};
+            }));
             if(!reply)updateBusinessReply('ACA is working on your request…');
           }else if(event.type==='delta'){
             reply+=event.text;
@@ -1904,11 +2746,16 @@ export default function App() {
         });
         if(!businessAbort.signal.aborted){
           if(streamError)throw new Error(streamError);
-          const response=reply.trim()||'ACA completed this turn without a readable answer. No Nexa-local model was used.';
-          updateBusinessReply(response);
-          if(sharedOverlayToken)await deliverSharedOverlayReply(sharedOverlayToken,response);
+          if(queuedBackgroundRun){
+            updateBusinessReply('Queued in ACA. This task keeps running if you leave Nexa.');
+          }else{
+            const response=reply.trim()||'ACA completed this turn without a readable answer. No Nexa-local model was used.';
+            updateBusinessReply(response);
+            if(sharedOverlayToken)await deliverSharedOverlayReply(sharedOverlayToken,response);
+          }
         }
       }catch(error){
+        turnNeedsReconciliation=true;
         if(!businessAbort.signal.aborted){
           if(error instanceof AcaChatRequestError&&[401,403].includes(error.httpStatus)){
             setAcaVerified(false);setAcaOrganizations([]);
@@ -1919,41 +2766,22 @@ export default function App() {
           }
           const response=error instanceof Error?error.message:'ACA business Chat is unavailable. No Nexa-local model was used.';
           updateBusinessReply(response);
+          setMessages(prev=>prev.map(message=>message.id===replyMessageId
+            ?{...message,agentProgress:undefined,agentProgressStartedAt:undefined}:message));
           if(sharedOverlayToken)await deliverSharedOverlayReply(sharedOverlayToken,response);
         }
       }finally{
-        if(businessAbort.signal.aborted)updateBusinessReply('ACA read canceled. No business action was performed.');
-        setRunning(false);activeAbort.current=null;
+        if(!queuedBackgroundRun&&businessTurnId&&businessConversationId&&
+          (turnNeedsReconciliation||businessAbort.signal.aborted)){
+          reconcileAcaForegroundTurn(acaSession,businessConversationId,businessTurnId,replyMessageId);
+        }
+        if(businessAbort.signal.aborted){
+          updateBusinessReply('Nexa stopped waiting for this ACA request. Review its saved activity before retrying; a tool that had already started may have completed.');
+          setMessages(prev=>prev.map(message=>message.id===replyMessageId
+            ?{...message,agentProgress:undefined,agentProgressStartedAt:undefined}:message));
+        }
+        setRunning(false);setStopRequested(false);activeAbort.current=null;
       }
-      return;
-    }
-    // The five-app home pilot is an owner-requested, read-only assessment.
-    // It cannot trigger a model-specified click, enumerate unrelated apps,
-    // open WhatsApp/IMO/Contacts/Phone/Clock or change an alarm.
-    if(!restore && engine.live &&
-        /^(?:please\s+)?(?:inspect|check|show|scan)\s+(?:the\s+)?(?:five|5)\s+(?:home\s+)?apps(?:\s+on\s+(?:my\s+)?home\s+screen)?[.!?]*$/i.test(request)){
-      setInput('');setEvents([]);append('user',request);
-      try{append('assistant',await inspectFiveHomeApps());}
-      catch{append('assistant',
-        'Home pilot inspection unavailable. Enable Nexa Accessibility in Android Settings and open your home screen, then retry. No app was opened.');}
-      return;
-    }
-    // Explicit owner device-fact questions use the ONE Kotlin task authority.
-    // No model call, Accessibility action or external message can enter here.
-    if(!restore && engine.live && (ownerDeviceFactKind(request)||ownerReadOnlyPlanKinds(request))){
-      setInput('');setEvents([]);append('user',request);
-      if(!nativeTaskCoordinatorAvailable()){
-        append('assistant','Update Nexa to enable secure on-device task execution. No action was performed.');
-        return;
-      }
-      setRunning(true);
-      try{
-        const answer=ownerReadOnlyPlanKinds(request)
-          ? await runOwnerReadOnlyPlan(request) : await runOwnerDeviceRead(request);
-        append('assistant',answer);
-      }catch{
-        append('assistant','Android could not confirm this task result. Review task status before retrying.');
-      }finally{setRunning(false);}
       return;
     }
     // Saving a task always requires the owner to tap Save in the existing
@@ -2045,53 +2873,89 @@ export default function App() {
         return;
       }
     }
-    setInput(''); setEvents([]); append('user', request);
+    // A single encrypted Android journal slot tracks the latest local task.
+    // Do not let a new harness run replace an unresolved checkpoint, and do
+    // not permit a stale/uncertain checkpoint to be resumed from a stale card.
+    if(engine.live){
+      if(!journalRecoveryReady){
+        append('assistant','Nexa is checking the saved device task. Wait for that check to finish before starting a new task.');
+        return;
+      }
+      if(recovered){
+        const expectedProviderId=activeProvider&&!remoteActive?'byok_'+activeProvider.provider:undefined;
+        const contextMatches=(!recovered.conversationId||recovered.conversationId===chatLogSession.current)&&
+          (recovered.providerId===undefined||recovered.providerId===expectedProviderId);
+        const resumableStatus=contextMatches&&((recovered.status==='running'&&recovered.version===2&&!recovered.pendingCall)||
+          (recovered.status==='awaiting_approval'&&!pendingApproval));
+        const exactResume=Boolean(restore&&restore.sessionId===recovered.sessionId&&
+          restore.request===recovered.request&&resumableStatus);
+        if(!exactResume){
+          append('assistant',recovered.status==='outcome_unknown'
+            ?'A previous action may have completed before Nexa stopped. Review its status and dismiss the saved task before starting another local task.'
+            :'Review, resume, or dismiss the saved device task before starting another local task.');
+          return;
+        }
+      }else if(restore){
+        append('assistant','That saved task is no longer available for resume. No action was executed.');
+        return;
+      }
+    }
+    const localConversationId=restore?.conversationId??chatLogSession.current;
+    const localProviderScope=activeProvider?'byok_'+activeProvider.provider:'';
+    const localContextBundle=activeProvider&&engine.live&&!remoteActive&&historyAvailable()
+      ? await localChatContextBundle(localConversationId,localProviderScope,restore?request:'')
+      : null;
+    const localChatContext=localContextBundle?.recent.map(({role,text})=>({role,text}))??
+      (activeProvider&&engine.live&&!remoteActive&&historyAvailable()
+        ?await recentLocalChatContext(localConversationId,restore?request:'',localProviderScope).catch(()=>[])
+        :[]);
+    const historySearchAvailable=activeProvider&&engine.live&&!remoteActive&&historyAvailable()
+      ? await localChatHistorySearchAvailable(localConversationId,localProviderScope,
+          restore?request:'').catch(()=>false)
+      : false;
+    const registeredTools=engine.registry.describe();
+    const registeredToolIds=registeredTools.map(tool=>tool.id);
+    const directToolIds=registeredToolIds.filter(id=>
+      id!=='conversation.search_history'||historySearchAvailable);
+    const acaToolIds=registeredToolIds.filter(id=>id!=='conversation.search_history');
+    setInput(''); setEvents(restore?restoredAgentTrace(restore,new Set(registeredToolIds)):[]);
+    await append('user', request);
     const controller = new AbortController(); activeAbort.current = controller;
-    setRunning(true);
+    setRunning(true);setStopRequested(false);
     try {
       const sessionId = engine.live
         ? (restore?.sessionId ?? await newAndroidSessionId())
-        : 'local-demo';
+        : 'local-unavailable';
+      const hasConfiguredModel=Boolean(engine.live&&(activeProvider||remoteActive));
+      const ownerFactPlan=parseNativeOwnerFactPlan(request);
+      const ownerHomeInspection=parseNativeOwnerIntent(request)?.toolId==='device.inspect_home_apps';
+      const modelSelectsTools=engine.live&&hasConfiguredModel;
       const planner=activeProvider && engine.live && !remoteActive
         ? createDirectProviderPlanner({
             settings: activeProvider,
-            availableToolIds: engine.registry.describe().map(tool=>tool.id)
+            availableToolIds: directToolIds,
+            availableTools: registeredTools,
+            conversationContext:localChatContext,
+            conversationSummary:localContextBundle?.summary??null
           })
         : remoteActive && engine.live
         ? createRemotePlanner({
             baseUrl: backendUrl,token:backendToken,
-            availableToolIds: engine.registry.describe().map(tool=>tool.id)
+            availableToolIds: acaToolIds
           })
-        : engine.live ? androidIntentPlanner : demoPlanner;
-      const admittedPlanner=createTaskAdmissionPlanner(
-        createOwnerSequentialPlanner(
-          createScreenAwarePlanner(planner,screenGrant,resolveScreenQuestion)),{
-          // Debug-only proposal admission requires an actual native Android
-          // coordinator; demo/web must retain their existing planner behavior.
-          enabled:NEXA_TASK_V2_ENABLED && engine.live && nativeTaskCoordinatorAvailable() &&
-            (ownerDeviceFactKind(request)!==null || ownerDeviceStatusIntent(request)),
-          // When enabled, only a direct, owner-selected native read can be
-          // admitted. This preflight precedes saving a native task ID.
-          context:async decision=>{
-            const fact=ownerDeviceFactKind(request);
-            const statusRequest=ownerDeviceStatusIntent(request);
-            const exactMatch=decision.type==='tool' && (
-              decision.call.toolId==='device.battery_status'&&fact==='battery' ||
-              decision.call.toolId==='device.storage_status'&&fact==='storage' ||
-              decision.call.toolId==='device.status'&&statusRequest);
-            if(!exactMatch||decision.type!=='tool' ||
-              Object.keys(decision.call.input).length!==0)
-              throw Error('Only explicitly requested native facts can be admitted');
-            const taskId=await saveLocalTaskProposal(request);
-            return {taskId,ownerRequestId:taskId,origin:'chat',
-              policyVersion:'owner-review-v1',tools:engine.registry.describe(),
-              nowMs:Date.now()};
-          },
-          persistProposal:async plan=>{
-            if(!await admitLocalReadOnlyTaskPlan(plan))
-              throw Error('Native coordinator refused the proposed plan');
-          }
-        });
+        : noConfiguredAgentPlanner;
+      const configuredWorkflowPlanner=ownerFactPlan&&ownerFactPlan.length>1
+        ? createNativeFactPlanPlanner(
+            createScreenAwarePlanner(planner,screenGrant,resolveScreenQuestion,Date.now,modelSelectsTools))
+        : createOwnerSequentialPlanner(createNativeFactPlanPlanner(
+            createScreenAwarePlanner(planner,screenGrant,resolveScreenQuestion,Date.now,modelSelectsTools)),
+            modelSelectsTools);
+      const modelSelectedPlanner=createNativeOwnerIntentPlanner(configuredWorkflowPlanner);
+      const ownerSequentialPlanner=!engine.live||!hasConfiguredModel
+        ? planner
+        : engine.live&&ownerHomeInspection
+        ? createNativeHomeInspectionPlanner(modelSelectedPlanner)
+        : modelSelectedPlanner;
       // Full Access applies to registered Chat/overlay tools, including a
       // resumed unclaimed step. Other saved modes keep their previous resume
       // behavior and only trust explicitly requested low-risk navigation.
@@ -2114,22 +2978,84 @@ export default function App() {
           );
       const plannerErrorDiagnostics:{code:string|null}={code:null};
       const toolErrorDiagnostics:{code:string|null}={code:null};
-      const harness=new AgentHarness(engine.registry,admittedPlanner);
+      const harness=new AgentHarness(engine.registry,ownerSequentialPlanner);
       const result = await harness.run({
         request,
         sessionId,
+        conversationId:localConversationId,
+        providerId:activeProvider&&!remoteActive?localProviderScope:undefined,
         journal: engine.live ? sharedJournal : undefined,
         resume: Boolean(restore),
         grantedCapabilities: localGrants,
         signal: controller.signal,
         maxSteps: (parseOwnerMultiToolRequest(request)?.length ?? 5) + 1,
+        checkpointObservations:observations=>observations.map(observation=>{
+          if(observation.call.toolId!=='conversation.search_history')return observation;
+          const call={...observation.call,input:{query:'[redacted]'}};
+          if(observation.outcome.status!=='success')return {...observation,call};
+          const data=observation.outcome.data;
+          const matches=data&&typeof data==='object'&&!Array.isArray(data)&&
+            Array.isArray((data as Record<string,unknown>).matches)
+            ?(data as Record<string,unknown>).matches as unknown[]:[];
+          return {...observation,call,
+            outcome:{status:'success' as const,data:{
+              untrusted:true,matchesRedacted:true,matchCount:Math.min(matches.length,5)
+            }}};
+        }),
         onPlanningError:code=>{plannerErrorDiagnostics.code=code;},
         onToolError:code=>{toolErrorDiagnostics.code=code;},
-        onEvent: event => setEvents(prev => [...prev, event])
+        onEvent:event=>{
+          const timedEvent:AgentTraceEvent=event.type==='planning'||event.type==='executing'||event.type==='tool_result'
+            ?{...event,atMs:Date.now()}:event;
+          if(timedEvent.type==='executing'&&timedEvent.call.toolId==='conversation.search_history'){
+            const safeEvent:AgentTraceEvent={...timedEvent,call:{...timedEvent.call,input:{query:'[redacted]'}}};
+            setEvents(prev=>[...prev,safeEvent]);
+            return;
+          }
+          if(timedEvent.type==='tool_result'&&timedEvent.outcome.status==='success'){
+            const data=timedEvent.outcome.data;
+            if(data&&typeof data==='object'&&!Array.isArray(data)&&
+                (data as Record<string,unknown>).untrusted===true&&
+                Array.isArray((data as Record<string,unknown>).matches)){
+              const matches=(data as Record<string,unknown>).matches as unknown[];
+              const safeEvent:AgentTraceEvent={...timedEvent,outcome:{status:'success',data:{
+                untrusted:true,matchesRedacted:true,matchCount:Math.min(matches.length,5)
+              }}};
+              setEvents(prev=>[...prev,safeEvent]);
+              return;
+            }
+          }
+          setEvents(prev=>[...prev,timedEvent]);
+        }
       });
-      setRecovered(null);
+      if(result.status==='blocked'&&(/outcome is unknown|uncertain/i.test(result.reason))){
+        let checkpoint=await androidActionJournal.loadSession(sessionId).catch(()=>null);
+        if(checkpoint&&checkpointMayHaveUnknownOutcome(checkpoint)){
+          checkpoint={...checkpoint,version:2,status:'outcome_unknown',updatedAt:Date.now()};
+          await androidActionJournal.saveSession(checkpoint).catch(()=>{});
+          setRecovered(checkpoint);
+        }else setRecovered(null);
+      }else setRecovered(null);
       if (result.status === 'completed') {
-        append('assistant', result.response);
+        await append('assistant', result.response);
+        if(activeProvider&&!remoteActive&&localProviderScope&&historyAvailable()){
+          const summarySession=localConversationId;
+          const summaryProvider=localProviderScope;
+          const summarySettings=activeProvider;
+          void (async()=>{
+            const bundle=await localChatContextBundle(summarySession,summaryProvider,'');
+            if(!bundle)return;
+            if(bundle.summaryStatus==='active'&&bundle.scanThroughId===bundle.summaryThroughId)return;
+            if(bundle.summaryStatus==='none'&&bundle.scanThroughId==='0')return;
+            const summary=bundle.sourceMessages.length
+              ?await summarizeLocalConversationContext({
+                settings:summarySettings,previous:bundle.summary,
+                sourceMessages:bundle.sourceMessages
+              })
+              :(bundle.summary??{version:1 as const,entries:[]});
+            if(summary)await saveLocalChatContextSummary(summarySession,summaryProvider,bundle,summary);
+          })().catch(()=>{});
+        }
         if(sharedOverlayToken)
           await deliverSharedOverlayReply(sharedOverlayToken,result.response);
       }
@@ -2228,7 +3154,7 @@ export default function App() {
       if(sharedOverlayToken)await deliverSharedOverlayReply(sharedOverlayToken,
         'Secure task initialization failed. No device action was executed.');
     } finally {
-      setRunning(false); activeAbort.current = null;
+      setRunning(false);setStopRequested(false); activeAbort.current = null;
       const timedOutOverlayRequest=sharedOverlayToken!==undefined&&
         overlayTimedOutToken.current===sharedOverlayToken;
       if(timedOutOverlayRequest){
@@ -2257,6 +3183,76 @@ export default function App() {
   // dispatch pointed at the latest callback so ACA/provider state is current.
   const sharedOverlaySendRef = useRef(send);
   sharedOverlaySendRef.current = send;
+  // Android assistant and offline wake requests join the same queue and then
+  // call this exact send() path. A request remains only in native/JS memory
+  // until it is consumed; process death never replays an already-started turn.
+  useEffect(()=>{
+    if(Platform.OS!=='android'||!toolOverlayAvailable())return;
+    const sub=DeviceEventEmitter.addListener(NEXA_ASSISTANT_CHAT_REQUEST_EVENT,
+      (event:unknown)=>{
+        if(event===null||typeof event!=='object')return;
+        const value=event as Record<string,unknown>;
+        const id=value.id,request=value.request;
+        if(typeof id!=='string'||!/^[-0-9a-f]{36}$/i.test(id)||
+          typeof request!=='string'||!request.trim()||request.length>500||
+          request.includes('\u0000'))return;
+        if(assistantChatHandoffSeen.current.includes(id))return;
+        if(assistantChatHandoffQueue.current.length!==0)return;
+        assistantChatHandoffSeen.current=[...assistantChatHandoffSeen.current.slice(-15),id];
+        assistantChatHandoffQueue.current.push({id,request});
+        setAssistantChatHandoffRevision(current=>current+1);
+      });
+    const ready=()=>{void markAssistantChatListenerReady().catch(()=>false);};
+    ready();
+    const appState=AppState.addEventListener('change',state=>{
+      if(state==='active'){
+        ready();
+        setAssistantChatHandoffRevision(current=>current+1);
+      }
+    });
+    return ()=>{sub.remove();appState.remove();};
+  },[]);
+  useEffect(()=>{
+    const queued=assistantChatHandoffQueue.current[0];
+    if(!queued||!engine.live||assistantChatHandoffBusy.current||sendAdmissionBusy.current||
+      running||listening||messageBusy||privacyToolBusy||textEntryBusy||
+      speaking||voiceInProgress.current||activeAbort.current!==null||
+      overlayReplyToken.current!==null||overlayTimeoutBlockedRef.current||
+      liveVoiceStatus.state==='connecting'||liveVoiceStatus.state==='listening')return;
+    assistantChatHandoffBusy.current=true;
+    setTab('chat');
+    void (async()=>{
+      let consumed=false;
+      try{
+        consumed=await acknowledgeAssistantChatRequest(queued.id);
+        if(!consumed){
+          assistantChatHandoffQueue.current.shift();
+          assistantChatHandoffSeen.current=assistantChatHandoffSeen.current.filter(id=>id!==queued.id);
+          const id=counter.current++;
+          setMessages(previous=>[...previous,{id,speaker:'assistant',
+            text:'The voice request expired before Chat could start it. No action was performed; please repeat it.'}]);
+          return;
+        }
+        assistantChatHandoffQueue.current.shift();
+        setAssistantChatHandoffRevision(current=>current+1);
+        await sharedOverlaySendRef.current(queued.request,undefined,undefined,true);
+      }catch{
+        if(!consumed){
+          assistantChatHandoffQueue.current.shift();
+          assistantChatHandoffSeen.current=assistantChatHandoffSeen.current.filter(id=>id!==queued.id);
+        }
+        const id=counter.current++;
+        setMessages(previous=>[...previous,{id,speaker:'assistant',
+          text:consumed
+            ?'The voice request was handed to Chat but did not finish. Check the task journal before retrying; no automatic replay was started.'
+            :'Nexa Chat could not accept the voice request. No tool was started; open Chat and repeat it.'}]);
+      }finally{
+        assistantChatHandoffBusy.current=false;
+        setAssistantChatHandoffRevision(current=>current+1);
+      }
+    })();
+  },[assistantChatHandoffRevision,engine.live,running,listening,messageBusy,privacyToolBusy,
+    textEntryBusy,speaking,liveVoiceStatus.state]);
   // Floating Chat uses this EXACT send() code path, not a second model,
   // independent tool executor or trusted background owner. No OS grant or
   // native approval is inferred from a React event. The visible overlay
@@ -2270,7 +3266,8 @@ export default function App() {
         const id=value.id,request=value.request;
         if(typeof id!=='string'||!/^[-0-9a-f]{36}$/.test(id)||
           typeof request!=='string'||!request.trim()||request.length>500)return;
-        if(overlayTimeoutBlockedRef.current||!engine.live||running||listening||speaking||voiceInProgress.current||
+        if(overlayTimeoutBlockedRef.current||assistantChatHandoffBusy.current||sendAdmissionBusy.current||
+          !engine.live||running||listening||speaking||voiceInProgress.current||
           activeAbort.current!==null||overlayReplyToken.current!==null){
           void completeSharedOverlayChat(id,
             overlayTimeoutBlockedRef.current
@@ -2285,13 +3282,17 @@ export default function App() {
         void sharedOverlaySendRef.current(request,undefined,id).then(()=>{
           if(overlayReplyToken.current===id && overlayApprovalToken.current!==id){
             void deliverSharedOverlayReply(id,overlayReplyMessage.current||
-              'Shared Chat finished without a verified reply. Inspect the task journal before retrying.');
-          }
+              'Shared Chat finished without a verified reply. Inspect the task journal before retrying.')
+              .then(()=>setAssistantChatHandoffRevision(current=>current+1),
+                ()=>setAssistantChatHandoffRevision(current=>current+1));
+          }else setAssistantChatHandoffRevision(current=>current+1);
         }).catch(()=>{
           if(overlayReplyToken.current===id){
             void deliverSharedOverlayReply(id,
-              'Shared Chat failed unexpectedly. No automatic replay.');
-          }
+              'Shared Chat failed unexpectedly. No automatic replay.')
+              .then(()=>setAssistantChatHandoffRevision(current=>current+1),
+                ()=>setAssistantChatHandoffRevision(current=>current+1));
+          }else setAssistantChatHandoffRevision(current=>current+1);
         });
       });
     const timeoutSub=DeviceEventEmitter.addListener(
@@ -2313,6 +3314,7 @@ export default function App() {
             overlayTimedOutToken.current=null;
             overlayTimeoutBlockedRef.current=false;
           }
+          setAssistantChatHandoffRevision(current=>current+1);
           return;
         }
         void rejectPending().then(canceled=>{
@@ -2321,11 +3323,17 @@ export default function App() {
             overlayTimedOutToken.current=null;
             overlayTimeoutBlockedRef.current=false;
           }
-        }).catch(()=>{});
+          setAssistantChatHandoffRevision(current=>current+1);
+        }).catch(()=>setAssistantChatHandoffRevision(current=>current+1));
       });
     return ()=>{sub.remove();timeoutSub.remove();};
   },[engine.live,running,listening,speaking,activeProvider,remoteActive,capabilities,voicePermissionMode]);
-  const stop = () => activeAbort.current?.abort();
+  const stop = () => {
+    const active=activeAbort.current;
+    if(!active||active.signal.aborted)return;
+    setStopRequested(true);
+    active.abort();
+  };
   const listenForCommand = async () => {
     if (!voiceEnabled || running || speaking || voiceInProgress.current || activeAbort.current ||
       liveVoiceStatus.state==='connecting' || liveVoiceStatus.state==='listening') return;
@@ -2470,6 +3478,33 @@ export default function App() {
       return true;
     } catch { append('assistant', 'Could not persist cancellation; action remains unapproved.'); return false; }
   };
+  const dismissRecoveredSession=async()=>{
+    const snapshot=recovered;
+    if(!snapshot||!engine.live||running||recoveryActionBusyRef.current)return;
+    recoveryActionBusyRef.current=true;setRecoveryActionBusy(true);
+    try{
+      const current=await androidActionJournal.loadSession(snapshot.sessionId);
+      if(!current||current.updatedAt!==snapshot.updatedAt||current.status!==snapshot.status){
+        if(current&&['running','awaiting_approval','outcome_unknown'].includes(current.status))setRecovered(current);
+        throw new Error('Saved task changed; refresh its status before dismissing.');
+      }
+      let dismissed:SessionCheckpoint;
+      if(current.status==='outcome_unknown'){
+        dismissed={...current,version:2,status:'outcome_unknown_dismissed',updatedAt:Date.now()};
+      }else if(current.status==='running'&&current.version===2&&!current.pendingCall){
+        dismissed={...current,status:'cancelled',pendingCall:undefined,updatedAt:Date.now()};
+      }else{
+        throw new Error('Only a reviewed uncertain task or safe interrupted task can be dismissed here.');
+      }
+      await androidActionJournal.saveSession(dismissed);
+      setRecovered(null);
+      append('assistant',current.status==='outcome_unknown'
+        ?'Saved task dismissed after review. Nexa kept the encrypted record and will not retry its uncertain action.'
+        :'Interrupted task dismissed. No action was executed during recovery.');
+    }catch{
+      append('assistant','Could not verify or save the recovery decision. The saved task remains available and no new local task was started.');
+    }finally{recoveryActionBusyRef.current=false;setRecoveryActionBusy(false);}
+  };
   useEffect(()=>{
     if(Platform.OS!=='android')return;
     const sub=DeviceEventEmitter.addListener(
@@ -2548,6 +3583,27 @@ export default function App() {
     liveVoiceStatus.state === 'listening' || listening ? 'listening' :
     speaking ? 'speaking' :
     liveVoiceStatus.state === 'error' ? 'error' : 'idle';
+  const acaBackgroundRunActive=Boolean(acaBackgroundRun&&
+    ['queued','running','pause_requested','cancel_requested'].includes(acaBackgroundRun.run.status));
+  const canQueueAcaBackground=Boolean(acaBackgroundRunsEnabled&&acaSession&&acaVerified&&authorizedAcaSelection(acaSession,acaOrganizations));
+  const canQueueAcaBackgroundFollowUp=Boolean(acaBackgroundFollowupsEnabled&&acaBackgroundRunActive&&acaBackgroundRun&&
+    acaBackgroundRun.run.status!=='pause_requested'&&acaBackgroundRun.run.canCancel&&acaBackgroundRun.run.followUp?.status!=='queued');
+  const acaHistoryOrganization=acaSession&&acaVerified&&authorizedAcaSelection(acaSession,acaOrganizations)
+    ?acaOrganizations.find(organization=>organization.id===acaSession.organizationId):undefined;
+  const acaHistoryAgent=acaHistoryOrganization?.agents.find(agent=>agent.id===acaSession?.agentId);
+  const acaHistoryConversationId=acaSession?.chatConversation?.organizationId===acaSession?.organizationId&&
+    acaSession?.chatConversation?.agentId===acaSession?.agentId
+    ?acaSession?.chatConversation?.conversationId:undefined;
+  const acaHistoryScopeKey=acaSession&&acaHistoryConversationId
+    ?`${acaSession.origin}:${acaSession.organizationId}:${acaSession.agentId}:${acaHistoryConversationId}`:undefined;
+  const acaHistoryPanelKey=acaSession&&acaSession.organizationId&&acaSession.agentId
+    ?`${acaSession.origin}:${acaSession.organizationId}:${acaSession.agentId}`:undefined;
+  const acaMcpApprovalRefreshKey=messages.flatMap(message=>message.toolActivity??[])
+    .map(activity=>`${activity.id}:${activity.state}`).slice(-64).join('|');
+  const recoveredExpectedProvider=activeProvider&&!remoteActive?'byok_'+activeProvider.provider:undefined;
+  const recoveredContextMatches=!recovered||
+    (!recovered.conversationId||recovered.conversationId===chatLogSession.current)&&
+    (recovered.providerId===undefined||recovered.providerId===recoveredExpectedProvider);
   return (
     <SafeAreaView style={styles.root} edges={["top","bottom","left","right"]}>
       <StatusBar barStyle="light-content"/>
@@ -2565,9 +3621,10 @@ export default function App() {
         </View>
         <View style={styles.headerActions}>
           {tab === 'chat' && <Pressable accessibilityRole="button" accessibilityLabel="Start a new conversation"
-            disabled={running || Boolean(pendingApproval) || Boolean(recovered)}
-            onPress={() => {chatLogSession.current='chat-'+Date.now();setMessages([]);setInput('');setEvents([]);}}
-            style={styles.headerAction}><Text style={styles.headerActionText}>＋</Text></Pressable>}
+            disabled={newChatPending || running || Boolean(pendingApproval) || Boolean(recovered) ||
+              (engine.live&&!journalRecoveryReady)}
+            onPress={() => {void startNewChat();}}
+            style={styles.headerAction}><Text style={styles.headerActionText}>{newChatPending?'…':'＋'}</Text></Pressable>}
           <Pressable accessibilityRole="button"
             accessibilityLabel={tab==='settings'?'Back to chat':'Open settings'}
             onPress={()=>navigate(tab==='settings'?'chat':'settings')}
@@ -2602,9 +3659,64 @@ export default function App() {
       />}
       {tab === 'chat' && <KeyboardAvoidingView style={styles.chatArea}
         behavior={Platform.OS==='ios'?'padding':'height'}>
+        <View style={styles.chatViewport}>
         <ScrollView style={styles.chatScroll} contentContainerStyle={styles.chatContent}
-          ref={chatScroll} onContentSizeChange={() => messages.length ? chatScroll.current?.scrollToEnd({animated: true}) : chatScroll.current?.scrollTo({y:0,animated:false})}
+          ref={chatScroll}
+          onScroll={event=>{
+            const {contentOffset,layoutMeasurement,contentSize}=event.nativeEvent;
+            const offsetY=contentOffset.y;
+            chatScrollOffset.current=offsetY;
+            const currentGap=contentSize.height-layoutMeasurement.height-offsetY;
+            const previousGap=chatLastContentHeight.current-layoutMeasurement.height-offsetY;
+            const atLatest=currentGap<=120||(chatFollowingLatest.current&&previousGap<=120);
+            chatFollowingLatest.current=atLatest;
+            setShowChatLatest(!atLatest);
+          }}
+          scrollEventThrottle={16}
+          onContentSizeChange={(_width,height)=>{
+            const prependAnchor=acaHistoryPrependAnchor.current;
+            chatLastContentHeight.current=height;
+            if(prependAnchor){
+              acaHistoryPrependAnchor.current=null;
+              chatFollowingLatest.current=false;
+              setShowChatLatest(true);
+              chatScroll.current?.scrollTo({
+                y:Math.max(0,prependAnchor.offsetY+height-prependAnchor.contentHeight),animated:false,
+              });
+              return;
+            }
+            if(!messages.length){
+              chatFollowingLatest.current=true;
+              chatForceLatest.current=false;
+              setShowChatLatest(false);
+              chatScroll.current?.scrollTo({y:0,animated:false});
+              return;
+            }
+            if(chatForceLatest.current||chatFollowingLatest.current){
+              chatForceLatest.current=false;
+              setShowChatLatest(false);
+              chatScroll.current?.scrollToEnd({animated:false});
+            }else setShowChatLatest(true);
+          }}
           keyboardShouldPersistTaps="handled">
+          {acaSession&&acaHistoryOrganization&&acaHistoryAgent&&acaHistoryConversationId&&acaHistoryScopeKey&&
+            <AcaConversationHistoryPanel key={acaHistoryPanelKey} session={acaSession}
+              conversationId={acaHistoryConversationId}
+              organizationLabel={acaHistoryOrganization.name} agentLabel={acaHistoryAgent.name}
+              onSelectConversation={openAcaConversation} />}
+          {acaNewChatNotice!==''&&<Text accessibilityRole="alert" style={styles.feedback}>{acaNewChatNotice}</Text>}
+          {acaHistoryPagination&&acaHistoryPagination.conversationId===acaHistoryConversationId&&acaHistoryPagination.hasMore&&
+            acaHistoryPagination.beforeMessageId&&<View style={styles.acaHistoryPager}>
+              <Pressable accessibilityRole="button" accessibilityState={{busy:acaHistoryPaginationBusy}}
+                accessibilityLabel="Load earlier ACA chat messages"
+                disabled={acaHistoryPaginationBusy||running}
+                onPress={()=>void loadOlderAcaHistory()}
+                style={({pressed})=>[styles.acaHistoryPagerButton,pressed&&!acaHistoryPaginationBusy&&!running&&styles.pressed]}>
+                {acaHistoryPaginationBusy&&<ActivityIndicator size="small" color="#A5B4FC" />}
+                <Text style={styles.acaHistoryPagerText}>{acaHistoryPaginationBusy?'Loading earlier ACA messages…':'Load earlier ACA messages'}</Text>
+              </Pressable>
+              {acaHistoryPaginationError!==''&&<Text accessibilityRole="alert" style={styles.acaHistoryPagerError}>{acaHistoryPaginationError}</Text>}
+            </View>}
           {messages.length === 0 && <NexaReveal><View style={styles.welcome}>
             <View style={styles.welcomeGlow}><Text style={styles.welcomeIcon}>✦</Text></View>
             <Text style={styles.welcomeTitle}>How can I help today?</Text>
@@ -2625,6 +3737,71 @@ export default function App() {
               {message.speaker==='assistant' && <View style={styles.messageAvatar}><Text style={styles.avatarText}>✦</Text></View>}
               <View style={[styles.messageCard,message.speaker==='user' ? styles.messageUser : styles.messageAssistant]}>
                 <Text style={styles.messageText}>{message.text}</Text>
+                {message.historyTruncated&&<Text style={styles.historyTruncated}>This saved message is shortened in the chat view.</Text>}
+                {message.agentProgress&&<View style={styles.agentProgressRow} accessibilityLabel={`Agent status: ${message.agentProgress}`}>
+                  <ActivityIndicator size="small" color="#a5b4fc" />
+                  <Text style={styles.agentProgressText}>{message.agentProgress}</Text>
+                  {message.agentProgressStartedAt!==undefined&&
+                    <AgentElapsedClock startedAtMs={message.agentProgressStartedAt} />}
+                </View>}
+                {message.acaTurnStatus&&<View style={styles.backgroundRunStatus}
+                  accessibilityLabel={`Previous ACA turn ${message.acaTurnStatus}`}>
+                  <Text style={styles.backgroundRunTitle}>Saved ACA activity · {acaTurnStatusLabel(message.acaTurnStatus)}</Text>
+                  <Text style={styles.backgroundRunCopy}>Recorded tool steps show what ACA observed. They do not authorize replaying an unfinished action.</Text>
+                </View>}
+                {message.toolActivity?.length ? <ToolActivityTimeline activities={message.toolActivity} /> : null}
+                {message.backgroundRun && <View style={styles.backgroundRunStatus} accessibilityLabel={`ACA background task ${acaBackgroundRunStatusLabel(message.backgroundRun.status)}`}>
+                  <Text style={styles.backgroundRunTitle}>ACA · {acaBackgroundRunStatusLabel(message.backgroundRun.status)}</Text>
+                  {acaBackgroundRun?.messageId===message.id&&acaBackgroundRun.pollingNotice&&
+                    <Text style={styles.backgroundRunCopy}>{acaBackgroundRun.pollingNotice}</Text>}
+                  {message.backgroundRun.startedAt&&['running','pause_requested','cancel_requested'].includes(message.backgroundRun.status)&&
+                    Number.isFinite(Date.parse(message.backgroundRun.startedAt))&&<View style={styles.backgroundElapsedRow}>
+                      <Text style={styles.backgroundRunCopy}>Total elapsed</Text>
+                      <AgentElapsedClock startedAtMs={Date.parse(message.backgroundRun.startedAt)} />
+                    </View>}
+                  <Text style={styles.backgroundRunCopy}>Requested time cap: {Math.round(message.backgroundRun.maxRunSeconds/60)} min. Server policy may stop the run sooner.</Text>
+                  {message.backgroundRun.status==='outcome_unknown'&&<Text style={styles.backgroundRunCopy}>Review the ACA conversation before retrying. Uncertain tool calls are never replayed automatically.</Text>}
+                  {message.backgroundRun.followUp?.status==='queued'&&<View style={styles.backgroundFollowUpBox}>
+                    <Text style={styles.backgroundRunCopy}>Next ACA task queued: {message.backgroundRun.followUp.content}</Text>
+                    {acaBackgroundRun?.messageId===message.id&&message.backgroundRun.canCancel&&
+                      <Pressable accessibilityRole="button" accessibilityLabel="Cancel queued ACA follow-up"
+                        disabled={acaBackgroundCancelBusy} style={styles.backgroundRunCancel}
+                        onPress={()=>void cancelAcaBackgroundFollowUp(message.id)}>
+                        <Text style={styles.outlineInlineText}>{acaBackgroundCancelBusy?'Canceling…':'Cancel follow-up'}</Text>
+                      </Pressable>}
+                  </View>}
+                  {message.backgroundRun.followUp?.status==='blocked'&&<View style={styles.backgroundFollowUpBox}>
+                    <Text style={styles.backgroundRunCopy}>The queued task was not started because the previous run did not complete successfully.</Text>
+                    {message.backgroundRun.followUp.content&&<Pressable accessibilityRole="button" accessibilityLabel="Review blocked ACA follow-up"
+                      style={styles.backgroundRunCancel} onPress={()=>setInput(message.backgroundRun!.followUp!.content!)}>
+                      <Text style={styles.outlineInlineText}>Review queued text</Text>
+                    </Pressable>}
+                    {acaBackgroundRun?.messageId===message.id&&message.backgroundRun.canCancel&&
+                      <Pressable accessibilityRole="button" accessibilityLabel="Discard blocked ACA follow-up"
+                        disabled={acaBackgroundCancelBusy} style={styles.backgroundRunCancel}
+                        onPress={()=>void cancelAcaBackgroundFollowUp(message.id)}>
+                        <Text style={styles.outlineInlineText}>{acaBackgroundCancelBusy?'Discarding…':'Discard follow-up'}</Text>
+                      </Pressable>}
+                  </View>}
+                  {acaBackgroundRun?.messageId===message.id&&message.backgroundRun.canResume&&acaSession&&
+                    <Pressable accessibilityRole="button" accessibilityLabel="Resume ACA task safely"
+                      disabled={acaBackgroundCancelBusy}
+                      style={styles.backgroundRunCancel} onPress={()=>void resumeAcaBackgroundTask(message.id)}>
+                      <Text style={styles.outlineInlineText}>{acaBackgroundCancelBusy?'Resuming…':'Resume task'}</Text>
+                    </Pressable>}
+                  {acaBackgroundRun?.messageId===message.id&&message.backgroundRun.canPause&&acaSession&&
+                    <Pressable accessibilityRole="button" accessibilityLabel="Pause ACA background task at a safe step"
+                      disabled={acaBackgroundCancelBusy}
+                      style={styles.backgroundRunCancel} onPress={()=>void pauseAcaBackgroundTask(message.id)}>
+                      <Text style={styles.outlineInlineText}>{acaBackgroundCancelBusy?'Pausing…':'Pause task'}</Text>
+                    </Pressable>}
+                  {acaBackgroundRun?.messageId===message.id&&message.backgroundRun.canCancel&&
+                    <Pressable accessibilityRole="button" accessibilityLabel="Cancel ACA background task"
+                      disabled={acaBackgroundCancelBusy||message.backgroundRun.status==='cancel_requested'}
+                      style={styles.backgroundRunCancel} onPress={()=>void cancelAcaBackgroundTask(message.id)}>
+                      <Text style={styles.outlineInlineText}>{message.backgroundRun.status==='cancel_requested'?'Stopping…':acaBackgroundCancelBusy?'Requesting…':'Cancel task'}</Text>
+                    </Pressable>}
+                </View>}
                 {message.speaker==='assistant' &&
                   /^Task blocked: Permission required: (apps\.launch|device\.interact|device\.observe|hardware\.flashlight)$/.test(message.text) &&
                   <Pressable accessibilityRole="button" accessibilityLabel="Review device action permissions in Tools"
@@ -2633,15 +3810,51 @@ export default function App() {
                   </Pressable>}
               </View>
             </View>)}
-          {running && <View style={styles.loadingLine}><ActivityIndicator color="#a5b4fc"/><Text style={styles.statusText}>Thinking and checking permissions…</Text></View>}
+          {acaSession&&acaVerified&&acaHistoryOrganization?.role==='owner'&&acaHistoryConversationId&&
+            <AcaMcpApprovalReview key={acaHistoryScopeKey} session={acaSession}
+              conversationId={acaHistoryConversationId} refreshKey={acaMcpApprovalRefreshKey} />}
+          {running&&stopRequested&&<View style={styles.loadingLine} accessibilityLabel="Stopping assistant request">
+            <ActivityIndicator color="#a5b4fc"/>
+            <Text style={styles.statusText} accessibilityLiveRegion="polite">Stop requested. Waiting for the current step to settle; a started action may still finish.</Text>
+          </View>}
+          {running&&!stopRequested&&!messages.some(message=>message.agentProgress)&&<View style={styles.loadingLine}><ActivityIndicator color="#a5b4fc"/><Text style={styles.statusText}>Thinking and checking permissions…</Text></View>}
+          {engine.live&&!journalRecoveryReady&&!journalRecoveryError&&<View style={styles.actionCard}>
+            <Text style={styles.actionTitle}>Checking saved device task</Text>
+            <Text style={styles.actionDescription}>Nexa is verifying the encrypted recovery record before starting another local task.</Text>
+          </View>}
+          {engine.live&&journalRecoveryError&&<View style={styles.actionCard}>
+            <Text style={styles.actionTitle}>Saved task could not be verified</Text>
+            <Text style={styles.actionDescription}>Nexa has paused new local tasks because it could not read the encrypted recovery record. Retry the check before continuing.</Text>
+            <Pressable accessibilityRole="button" disabled={recoveryActionBusy}
+              style={styles.outlineInline} onPress={()=>setJournalRecoveryRetry(value=>value+1)}>
+              <Text style={styles.outlineInlineText}>Retry recovery check</Text>
+            </Pressable>
+          </View>}
           {engine.live && recovered && <View style={styles.actionCard}>
-            <Text style={styles.actionTitle}>Saved task · {recovered.status === 'awaiting_approval' ? 'Approval pending' : 'Interrupted'}</Text>
+            <Text style={styles.actionTitle}>{recovered.status==='outcome_unknown'
+              ?'Action outcome unknown'
+              :`Saved task · ${recovered.status === 'awaiting_approval' ? 'Approval pending' : 'Interrupted'}`}</Text>
             <Text style={styles.actionDescription} numberOfLines={2}>{recovered.request}</Text>
-            <Text style={styles.actionDescription}>Actions already claimed will never be replayed automatically.</Text>
-            {!pendingApproval && <Pressable accessibilityRole="button" disabled={running}
-              style={styles.primaryInline} onPress={() => send(recovered.request, recovered)}>
-              <Text style={styles.primaryInlineText}>Resume saved task</Text>
-            </Pressable>}
+            {!recoveredContextMatches&&<Text style={styles.actionDescription}>The selected chat or provider does not match the saved task context. Restore the original context before resuming.</Text>}
+            {recovered.status==='outcome_unknown'
+              ?<Text style={styles.actionDescription}>A tool may have started before Nexa stopped. Check the target app or service before repeating the request. Nexa will not retry this action.</Text>
+              :<Text style={styles.actionDescription}>Actions already claimed will never be replayed automatically.</Text>}
+            {recovered.status==='outcome_unknown'
+              ?<Pressable accessibilityRole="button" disabled={running||recoveryActionBusy}
+                style={styles.outlineInline} onPress={()=>void dismissRecoveredSession()}>
+                <Text style={styles.outlineInlineText}>Dismiss after review</Text>
+              </Pressable>
+              :<View style={styles.buttonRow}>
+                {!pendingApproval&&recoveredContextMatches&&<Pressable accessibilityRole="button" disabled={running||recoveryActionBusy}
+                  style={styles.primaryInline} onPress={()=>send(recovered.request,recovered)}>
+                  <Text style={styles.primaryInlineText}>Resume saved task</Text>
+                </Pressable>}
+                {recovered.status==='running'&&recovered.version===2&&!recovered.pendingCall&&
+                  <Pressable accessibilityRole="button" disabled={running||recoveryActionBusy}
+                    style={styles.outlineInline} onPress={()=>void dismissRecoveredSession()}>
+                    <Text style={styles.outlineInlineText}>Dismiss task</Text>
+                  </Pressable>}
+              </View>}
           </View>}
           {engine.live && pendingApproval && <View style={styles.actionCard}>
             <Text style={styles.actionTitle}>Approval needed</Text>
@@ -2655,27 +3868,55 @@ export default function App() {
                 onPress={rejectPending}><Text style={styles.outlineInlineText}>Decline</Text></Pressable>
             </View>
           </View>}
-          {events.length>0 && <Pressable accessibilityRole="button"
-            onPress={() => setShowTrace(value=>!value)} style={styles.tracePanel}>
-            <Text style={styles.traceTitle}>Task details  {showTrace?'⌃':'⌄'}</Text>
-            {showTrace && events.slice(-7).map((event,index)=>
-              <Text key={index} style={styles.traceLine}>{event.type}{event.type==='executing'?' · '+event.call.toolId:''}</Text>)}
-          </Pressable>}
+          <AgentRunTimeline events={events}/>
         </ScrollView>
+        {showChatLatest&&<Pressable accessibilityRole="button" accessibilityLabel="Jump to latest chat activity"
+          style={styles.chatLatestButton} onPress={jumpToLatest}>
+          <Text style={styles.chatLatestButtonText}>Latest activity  ↓</Text>
+        </Pressable>}
+        </View>
         <View style={styles.chatComposerArea}>
+          {canQueueAcaBackground&&<Pressable accessibilityRole="checkbox"
+            accessibilityState={{checked:acaRunInBackground,disabled:running||acaBackgroundRunActive}}
+            disabled={running||acaBackgroundRunActive}
+            style={styles.backgroundRunOption} onPress={()=>setAcaRunInBackground(value=>!value)}>
+            <Text style={[styles.backgroundRunCheck,acaRunInBackground&&styles.backgroundRunCheckOn]}>{acaRunInBackground?'✓':'○'}</Text>
+            <View style={styles.backgroundRunOptionCopy}>
+              <Text style={styles.backgroundRunOptionTitle}>Run this ACA request in background</Text>
+              <Text style={styles.backgroundRunOptionHelp}>{acaBackgroundRunActive
+                ?'An ACA task is already active in this conversation.'
+                :'ACA keeps working after you leave Nexa. Device actions remain on the phone.'}</Text>
+            </View>
+          </Pressable>}
+          {canQueueAcaBackground&&acaRunInBackground&&<View style={styles.backgroundRunBudgetRow}>
+            <Text style={styles.backgroundRunBudgetLabel}>Time cap</Text>
+            {[300,900,1800].map(seconds=><Pressable key={seconds} accessibilityRole="radio"
+              accessibilityState={{checked:acaRunBudgetSeconds===seconds}}
+              accessibilityLabel={`${seconds/60} minute background time cap`}
+              style={[styles.backgroundRunBudgetChip,acaRunBudgetSeconds===seconds&&styles.backgroundRunBudgetChipActive]}
+              onPress={()=>setAcaRunBudgetSeconds(seconds)}>
+              <Text style={[styles.backgroundRunBudgetChipText,acaRunBudgetSeconds===seconds&&styles.backgroundRunBudgetChipTextActive]}>{seconds/60} min</Text>
+            </Pressable>)}
+            <Text style={styles.backgroundRunBudgetHelp}>Server policy can stop it sooner.</Text>
+          </View>}
           <View style={styles.composerRow}>
             <Pressable accessibilityRole="button" accessibilityLabel="Open tools" onPress={() => navigate('tools')} style={styles.composerIcon}>
               <Text style={styles.composerIconText}>＋</Text>
             </Pressable>
             <TextInput style={styles.composerInput} value={input} onChangeText={setInput}
-              editable={!running && !listening} placeholder="Message your assistant…" placeholderTextColor="#7f8ba5"
+              editable={!running && !listening && (!engine.live||journalRecoveryReady) && !recovered} placeholder={acaBackgroundRunActive&&canQueueAcaBackgroundFollowUp
+                ?'Type the next ACA task; it starts after this run completes.'
+                :acaBackgroundRunActive?'ACA is working. Device requests can still run locally.':'Message your assistant…'} placeholderTextColor="#7f8ba5"
               multiline maxLength={2000} autoCapitalize="none" autoCorrect={false} autoComplete="off"
               accessibilityLabel="Assistant command" />
             <Pressable accessibilityRole="button" accessibilityLabel="Open voice studio" disabled={running}
               onPress={() => navigate('voice')} style={styles.composerIcon}><Text style={styles.composerIconText}>♫</Text></Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel={running?'Stop request':'Send message'}
-              style={styles.composerSend} onPress={running?stop:()=>send()}>
-              <Text style={styles.composerSendText}>{running?'■':'↑'}</Text>
+            <Pressable accessibilityRole="button"
+              accessibilityLabel={running?(stopRequested?'Stopping request':activeAbort.current?'Stop request':'Working'):acaBackgroundRunActive?'Queue next ACA task or run a device request':'Send message'}
+              accessibilityState={{busy:running&&stopRequested,disabled:running&&(stopRequested||activeAbort.current===null)||engine.live&&!journalRecoveryReady||Boolean(recovered)}}
+              disabled={running&&(stopRequested||activeAbort.current===null)||engine.live&&!journalRecoveryReady||Boolean(recovered)}
+              style={styles.composerSend} onPress={running?stop:()=>send(input,undefined,undefined,false,acaRunInBackground)}>
+              <Text style={styles.composerSendText}>{running?(stopRequested?'…':activeAbort.current?'■':'·'):'↑'}</Text>
             </Pressable>
           </View>
           <Text style={styles.composerNote}>{voicePermissionMode==='full_access'
@@ -2748,27 +3989,6 @@ export default function App() {
             </Pressable>}
           {activeProvider?.provider==='sarvam' &&
             <Text style={styles.settingHelp}>Checks Saaras v3 Realtime and Bulbul streaming WebSocket authorization plus a synthetic Sarvam-105B Conversations request. No microphone audio is sent by this test.</Text>}
-          {Boolean(liveVoiceStatus.pendingAppApproval) && <View style={styles.actionCard}>
-            <Text style={styles.actionTitle}>Voice tool approval needed</Text>
-            <Text style={styles.actionDescription}>{liveVoiceStatus.pendingAppApproval}</Text>
-            <Text style={styles.actionDescription}>The model cannot approve this action. A single owner tap is required.</Text>
-            <View style={styles.buttonRow}>
-              <Pressable accessibilityRole="button" disabled={liveVoiceBusy}
-                style={styles.primaryInline} onPress={()=>void reviewLiveAppAction(true)}>
-                <Text style={styles.primaryInlineText}>Allow once</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" disabled={liveVoiceBusy}
-                style={styles.outlineInline} onPress={()=>void alwaysAllowPendingVoiceAction().catch(()=>setVoicePermissionNotice('Could not save safe approval.'))}>
-                <Text style={styles.outlineInlineText}>Always allow safe</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" disabled={liveVoiceBusy}
-                style={styles.outlineInline} onPress={()=>void reviewLiveAppAction(false)}>
-                <Text style={styles.outlineInlineText}>Deny</Text>
-              </Pressable>
-            </View>
-          </View>}
-          {Boolean(liveVoiceStatus.lastToolResult) &&
-            <Text style={styles.settingHelp}>Last Android tool result: {liveVoiceStatus.lastToolResult}</Text>}
           <Pressable accessibilityRole="button" disabled={running||liveVoiceBusy||!engine.live||listening||speaking}
             style={liveVoiceStatus.state==='listening'||liveVoiceStatus.state==='connecting'?styles.outlineAction:styles.primaryInline}
             onPress={liveVoiceStatus.state==='listening'||liveVoiceStatus.state==='connecting'?stopLiveVoice:startLiveVoice}>
@@ -2805,7 +4025,7 @@ export default function App() {
           </Pressable>
           {voicePermissionNotice!==''&&<Text style={styles.settingHelp}>{voicePermissionNotice}</Text>}
           <Text style={styles.cardHeading}>Live session permissions and limitations</Text>
-          <Text style={styles.cardText}>Nexa live voice supports Accessibility screen reading, safe visible-control taps, four-direction scrolling, icon detection and app opening. In Full Access, supported non-outbound actions run without Nexa approval waits; other modes may request review. Enable Screen Assist in Tools → Accessibility Settings. Unavailable Android permissions never grant themselves. Live conversation uses the saved Sarvam Model API or OpenAI provider key; Screen Assist text may be sent to that provider when needed for your request. A Sarvam session requires separate streaming consent, and Hey Nexa can invoke only the currently authorized provider. There is no Samvaad workspace requirement or silent provider fallback. The separate opt-in offline Hey Nexa listener uses a local model and may remain active in the background; Android shows a microphone indicator and Stop notification. Network, permissions and device power policies can interrupt listening.</Text>
+          <Text style={styles.cardText}>Live Voice handles conversation. When OpenAI Realtime or Sarvam Model API requests an action, Nexa sends your original spoken request to Chat. Chat runs the shared agent loop, registered tools, device permission checks, approval flow and visible task progress. The Sarvam voice-agent stream is conversation-only; use Chat for actions while it is selected. Screen Assist requires its Android Accessibility setting, and screen observations remain separately permission-gated. A Sarvam session requires separate streaming consent; there is no silent provider fallback. The optional offline Hey Nexa listener may run in the background; Android shows a microphone indicator and Stop notification. Network, permissions and device power policies can interrupt listening.</Text>
         </View>
         <View style={styles.sectionCard}>
           <Text style={styles.cardHeading}>Private conversation history · custom.db</Text>
@@ -3176,7 +4396,8 @@ export default function App() {
             </Pressable>
           </View>}
         </View>}
-        {engine.live && <LocalTaskProposals prefill={taskReviewPrefill}/>}
+        {engine.live && <LocalTaskProposals prefill={taskReviewPrefill}
+          onOpenInChat={goal=>{setInput(goal);Keyboard.dismiss();setTab('chat');}}/>}
         <View style={styles.sectionCard}>
           <View style={styles.cardHeadingRow}>
             <Text style={styles.cardHeading}>Private, one-time observations</Text>
@@ -3353,12 +4574,12 @@ export default function App() {
         </View>}
         {engine.live && <View style={styles.sectionCard}>
           <View style={styles.cardHeadingRow}>
-            <Text style={styles.cardHeading}>AI Comms Agent · Email</Text>
+            <Text style={styles.cardHeading}>AI Comms Agent</Text>
             <Text style={[styles.sectionTag,acaSession&&acaVerified&&styles.sectionTagActive]}>{!acaSession?'Not connected':acaVerified?'Connected':'Needs verification'}</Text>
           </View>
-          <Text style={styles.cardText}>Use the same ACA login, organization, selected agent, saved provider configuration, business data and agent conversation. Nexa calls ACA’s server for its permitted read tools, including email, schedules, WhatsApp Business and knowledge when configured. Business writes stay disabled in this release; Nexa’s Android device tools and local AI settings remain separate.</Text>
+          <Text style={styles.cardText}>Use the same ACA login, organization, selected agent, saved provider configuration, business data and agent conversation. Nexa sends ACA business requests to the shared server tool loop. ACA checks current permissions, saved agent policy and approval requirements before any registered operation. Nexa’s Android device tools and local AI settings remain separate.</Text>
           <Text style={styles.settingHelp}>{isAcaApiOriginConfigured()
-            ? `${ACA_ORIGIN} · Read-only access · Android Keystore session`
+            ? `${ACA_ORIGIN} · ACA server tools · Android Keystore session`
             : 'ACA Development API origin is not configured for this build. Use a build pointed at your ACA Development server before connecting an account.'}</Text>
           {!acaSession && <>
             <Text style={styles.fieldLabel}>ACA ACCOUNT EMAIL</Text>
@@ -3391,8 +4612,12 @@ export default function App() {
               style={styles.outlineInline}><Text style={styles.outlineInlineText}>Disconnect ACA</Text></Pressable>
           </>}
           {acaNotice!==''&&<Text style={styles.feedback}>{acaNotice}</Text>}
-          <Text style={styles.settingHelp}>Try in Chat: “Summarize unread emails from the last 24 hours.” ACA reads only this agent’s authorized mailbox data and uses its saved provider configuration to give a short, coverage-aware summary. The conversation and business data stay in ACA. Drafting and sending remain in ACA’s reviewed workflows.</Text>
+          <Text style={styles.settingHelp}>Try in Chat: “Summarize unread emails from the last 24 hours.” ACA reads only this agent’s authorized mailbox data and uses its saved provider configuration to give a short, coverage-aware summary. The conversation and business data stay in ACA. Supported changes run through ACA’s saved tool permissions and existing approval workflows.</Text>
         </View>}
+        {acaSession&&acaVerified&&acaOrganizations.some(org=>
+          org.id===acaSession.organizationId&&org.features?.personalMemory===true&&
+          org.agents.some(agent=>agent.id===acaSession.agentId))&&
+          <AcaPersonalMemoryPanel session={acaSession}/>}
         <View style={styles.setupShortcut}>
           <View style={styles.setupShortcutText}>
             <Text style={styles.setupShortcutHeading}>Permission setup</Text>
@@ -3439,6 +4664,7 @@ export default function App() {
               placeholder={activeProvider?.provider===providerChoice?'Key saved securely · enter a replacement':'Paste your API key'}
               placeholderTextColor="#8190a8"/>
             <Text style={styles.settingHelp}>Stored in Android Keystore. Sarvam Model API key supports Chat and API-only live voice: Saaras v3 Realtime (continuous STT) + Sarvam-105B Conversations (dialogue) + Bulbul v4 Flash (streamed TTS). No workspace, Agent ID or Samvaad dashboard is required. Vendor processing and billing apply.</Text>
+              <Text style={styles.settingHelp}>With a saved direct provider, Chat may include up to eight earlier user and assistant messages from this chat recorded under the same provider. If older messages are omitted and your question needs them, the model can select one read-only search for up to five earlier matches. Matching excerpts are sent to the provider you selected as untrusted reference; tool results, voice history, other chats and device observations are excluded. After a completed chat with older history, Nexa may send up to 16 older messages to that provider to refresh an encrypted on-device summary. Likely credential-bearing messages are skipped. The summary may be sent to the same provider as untrusted historical context on later turns. Older entries without a direct-provider scope are also excluded.</Text>
             <View style={styles.buttonRow}>
               <Pressable accessibilityRole="button" disabled={running||providerBusy}
                 onPress={testAiConnection} style={styles.outlineInline}>
@@ -3552,7 +4778,15 @@ const styles = StyleSheet.create({
   headerStatus:{flexDirection:'row',alignItems:'center',gap:6,backgroundColor:'#19243A',borderRadius:16,paddingHorizontal:10,paddingVertical:7},
   statusDot:{width:7,height:7,borderRadius:5,backgroundColor:'#64748B'},statusDotOn:{backgroundColor:'#34D399'},
   statusLabel:{fontFamily:'sans-serif',fontSize:11,color:'#B6C4D9',fontWeight:'600'},
+  chatViewport:{flex:1,position:'relative'},
   chatScroll:{flex:1},chatContent:{paddingHorizontal:18,paddingVertical:20,gap:18,paddingBottom:28},
+  acaHistoryPager:{gap:7},
+  acaHistoryPagerButton:{minHeight:42,flexDirection:'row',justifyContent:'center',alignItems:'center',gap:8,
+    borderRadius:12,borderWidth:1,borderColor:'#35425F',backgroundColor:'#151D2F',paddingHorizontal:14},
+  acaHistoryPagerText:{fontFamily:'sans-serif',fontSize:12,fontWeight:'600',color:'#C4D2F2'},
+  acaHistoryPagerError:{fontFamily:'sans-serif',fontSize:11,lineHeight:16,color:'#FCA5A5',textAlign:'center'},
+  chatLatestButton:{position:'absolute',bottom:12,alignSelf:'center',backgroundColor:'#29334D',borderColor:'#6473A0',borderWidth:1,borderRadius:18,paddingVertical:10,paddingHorizontal:15,elevation:5},
+  chatLatestButtonText:{fontFamily:'sans-serif',fontSize:12,fontWeight:'700',color:'#F5F7FF'},
   chatArea:{flex:1},
   welcome:{alignItems:'center',paddingTop:55,paddingBottom:28},
   welcomeGlow:{width:60,height:60,borderRadius:22,backgroundColor:'#272D48',alignItems:'center',justifyContent:'center',marginBottom:20},
@@ -3570,15 +4804,34 @@ const styles = StyleSheet.create({
   messageUser:{backgroundColor:'#303747',borderBottomRightRadius:7},
   messageAssistant:{backgroundColor:'transparent',paddingHorizontal:0,paddingTop:2,borderWidth:0},
   messageText:{fontFamily:'sans-serif',color:'#E9EDF7',fontSize:15,lineHeight:24},
+  historyTruncated:{fontFamily:'sans-serif',fontSize:11,lineHeight:16,color:'#A9B8D1',marginTop:5},
+  agentProgressRow:{flexDirection:'row',alignItems:'center',gap:8,marginTop:10,paddingTop:9,borderTopWidth:1,borderTopColor:'#30394B'},
+  agentProgressText:{fontFamily:'sans-serif',fontSize:12,color:'#B9C5E0'},
+  backgroundRunStatus:{marginTop:9,padding:10,borderRadius:12,borderWidth:1,borderColor:'#344263',backgroundColor:'#172239',gap:7},
+  backgroundFollowUpBox:{marginTop:2,paddingTop:8,borderTopWidth:1,borderTopColor:'#344263',gap:6},
+  backgroundRunTitle:{fontFamily:'sans-serif',fontSize:12,fontWeight:'700',color:'#C8D4FF'},
+  backgroundRunCopy:{fontFamily:'sans-serif',fontSize:11,lineHeight:17,color:'#A9B8D1'},
+  backgroundElapsedRow:{flexDirection:'row',alignItems:'center',gap:4},
+  backgroundRunCancel:{alignSelf:'flex-start',borderWidth:1,borderColor:'#697797',borderRadius:10,paddingVertical:8,paddingHorizontal:11,minHeight:36,justifyContent:'center'},
   loadingLine:{flexDirection:'row',alignItems:'center',gap:12,paddingVertical:12,paddingHorizontal:8},
   statusText:{fontFamily:'sans-serif',fontSize:13,color:'#9DAFCB'},
   actionCard:{backgroundColor:'#1D2444',borderRadius:16,borderColor:'#5C60B6',borderWidth:1,padding:16,gap:11},
   actionTitle:{fontFamily:'sans-serif',fontSize:15,fontWeight:'700',color:'#E0E7FF'},
   actionDescription:{fontFamily:'sans-serif',fontSize:12,color:'#B8C5E2',lineHeight:19},
-  tracePanel:{backgroundColor:'#11192B',borderRadius:12,padding:12,borderWidth:1,borderColor:'#23324D'},
-  traceTitle:{fontFamily:'sans-serif',color:'#B0C0DC',fontWeight:'600',fontSize:12},
-  traceLine:{fontFamily:'sans-serif',color:'#91A0B9',fontSize:11,marginTop:8},
   chatComposerArea:{borderTopWidth:1,borderColor:'#262C3A',backgroundColor:'#111720',paddingTop:12,paddingHorizontal:12,paddingBottom:8},
+  backgroundRunOption:{flexDirection:'row',alignItems:'center',gap:10,paddingHorizontal:7,paddingVertical:8,marginBottom:7},
+  backgroundRunCheck:{fontFamily:'sans-serif',fontSize:19,color:'#A5B4FC',width:23,textAlign:'center'},
+  backgroundRunCheckOn:{color:'#A5F3C7'},
+  backgroundRunOptionCopy:{flex:1,gap:2},
+  backgroundRunOptionTitle:{fontFamily:'sans-serif',fontSize:12,fontWeight:'700',color:'#DCE5F8'},
+  backgroundRunOptionHelp:{fontFamily:'sans-serif',fontSize:10,lineHeight:15,color:'#96A5C0'},
+  backgroundRunBudgetRow:{flexDirection:'row',alignItems:'center',flexWrap:'wrap',gap:7,paddingHorizontal:8,paddingBottom:9},
+  backgroundRunBudgetLabel:{fontFamily:'sans-serif',fontSize:10,fontWeight:'700',color:'#AAB8D1',marginRight:2},
+  backgroundRunBudgetChip:{borderWidth:1,borderColor:'#475571',borderRadius:9,paddingVertical:6,paddingHorizontal:10,minHeight:32,justifyContent:'center'},
+  backgroundRunBudgetChipActive:{borderColor:'#8B9EFF',backgroundColor:'#293657'},
+  backgroundRunBudgetChipText:{fontFamily:'sans-serif',fontSize:10,fontWeight:'600',color:'#C0CCE0'},
+  backgroundRunBudgetChipTextActive:{color:'#E3E9FF'},
+  backgroundRunBudgetHelp:{fontFamily:'sans-serif',fontSize:9,color:'#8998B2',flexBasis:'100%',marginLeft:2},
   promptRail:{gap:8,paddingBottom:11},
   promptChip:{borderWidth:1,borderColor:'#35425F',backgroundColor:'#1A2539',paddingVertical:9,paddingHorizontal:13,borderRadius:24},
   promptChipText:{fontFamily:'sans-serif',fontSize:12,color:'#C4D0E8'},

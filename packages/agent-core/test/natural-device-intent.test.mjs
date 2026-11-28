@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseNativeOwnerIntent, requestAllowsNativeTool } from "../../agent-contracts/src/intent-policy.ts";
 import { createDirectProviderPlanner } from "../src/direct-provider.ts";
-import { androidIntentPlanner } from "../src/android-planner.ts";
+import { createNativeOwnerIntentPlanner } from "../src/native-intent.ts";
 import { AgentHarness, ToolRegistry } from "../src/runtime.ts";
 
 const settings={version:1,provider:"sarvam",model:"sarvam-105b",apiKey:"not-a-real-provider-key"};
@@ -10,6 +10,12 @@ const allowed=["device.open_app","device.open_camera","device.battery_status","d
 function mockProvider(decision) {
   return async()=>new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(decision)}}]}),{status:200});
 }
+const modelSelectingRequestedIntent={async next(request){
+  const intent=parseNativeOwnerIntent(request);
+  return intent
+    ?{type:"tool",call:{callId:"model-selected",...intent}}
+    :{type:"clarify",question:"No supported registered tool was selected."};
+}};
 test("natural single-app requests work without magic syntax",async()=>{
   for (const prompt of [
     "Can you please open my WhatsApp?",
@@ -26,13 +32,11 @@ test("natural single-app requests work without magic syntax",async()=>{
     const intent=parseNativeOwnerIntent(prompt);
     assert.deepEqual(intent,{toolId:"device.open_app",input:{app:"whatsapp"}},prompt);
     assert.equal(requestAllowsNativeTool(prompt,intent.toolId,intent.input),true);
-    const model=createDirectProviderPlanner({settings,availableToolIds:allowed,fetchImpl:mockProvider({type:"done",response:"I opened it"})});
+    const model=createNativeOwnerIntentPlanner(modelSelectingRequestedIntent);
     const plan=await model.next(prompt,[]);
     assert.equal(plan.type,"tool",prompt);
     assert.equal(plan.call.toolId,"device.open_app");
-    const native=await androidIntentPlanner.next(prompt,[]);
-    assert.equal(native.type,"tool");
-    assert.deepEqual(native.call.input,{app:"whatsapp"});
+    assert.deepEqual(plan.call.input,{app:"whatsapp"});
   }
 });
 
@@ -46,10 +50,8 @@ test("chat recognizes a single installed-app name without a hard-coded catalogue
     const expected={toolId:"device.open_app",input:{app}};
     assert.deepEqual(parseNativeOwnerIntent(prompt),expected,prompt);
     assert.equal(requestAllowsNativeTool(prompt,"device.open_app",{app}),true,prompt);
-    const direct=createDirectProviderPlanner({settings,availableToolIds:allowed,fetchImpl:async()=>{
-      throw Error("Direct owner command must not require the provider");
-    }});
-    assert.equal((await direct.next(prompt,[])).call.input.app,app,prompt);
+    const planner=createNativeOwnerIntentPlanner(modelSelectingRequestedIntent);
+    assert.equal((await planner.next(prompt,[])).call.input.app,app,prompt);
   }
 });
 test("do not silently expand one app opening into messaging or a second action",()=>{
@@ -90,14 +92,10 @@ test("explicit notification shade requests become one owner-approved native acti
     const expected={toolId:"device.open_notification_shade",input:{}};
     assert.deepEqual(parseNativeOwnerIntent(prompt),expected,prompt);
     assert.equal(requestAllowsNativeTool(prompt,expected.toolId,{}),true,prompt);
-    const native=await androidIntentPlanner.next(prompt,[]);
-    assert.equal(native.type,"tool",prompt);
-    assert.equal(native.call.toolId,expected.toolId,prompt);
-    const direct=createDirectProviderPlanner({settings,availableToolIds:allowed,fetchImpl:async()=>{
-      throw new Error("The exact owner intent should not require a provider call");
-    }});
-    const planned=await direct.next(prompt,[]);
-    assert.deepEqual(planned,{type:"tool",call:{callId:"direct-1",...expected}},prompt);
+    const planned=await createNativeOwnerIntentPlanner({next:async()=>({
+      type:"tool",call:{callId:"model-selected",...expected}
+    })}).next(prompt,[]);
+    assert.deepEqual(planned,{type:"tool",call:{callId:"model-selected",...expected}},prompt);
   }
 });
 
@@ -123,7 +121,7 @@ test("notification shade planner cannot execute until the one-time approval is r
     validateInput:input=>input!==null && typeof input==="object" && !Array.isArray(input) && Object.keys(input).length===0,
     execute:async()=>{executed=true;return {status:"success",data:{notificationShadeAccepted:true}};}
   });
-  const harness=new AgentHarness(registry,androidIntentPlanner);
+  const harness=new AgentHarness(registry,createNativeOwnerIntentPlanner(modelSelectingRequestedIntent));
   const result=await harness.run({request:"Open notification bar",sessionId:"shade-approval-test",grantedCapabilities:new Set()});
   assert.equal(result.status,"awaiting_approval");
   assert.equal(result.call.toolId,"device.open_notification_shade");

@@ -43,6 +43,7 @@ export function createReviewedMessageTools(
     {
       id:"screen.compose_message",
       description:"Fill the exact owner-reviewed message in the uniquely verified chat for one allowlisted app (WhatsApp, IMO or BOTIM). Does not submit or send.",
+      inputSchema:{type:"object",properties:{appId:{type:"string",enum:["whatsapp","imo","botim"]},recipientHint:{type:"string",minLength:2,maxLength:50},exactText:{type:"string",minLength:1,maxLength:500}},required:["appId","recipientHint","exactText"],additionalProperties:false},
       capabilities:["device.interact"],risk:"medium",hasExternalSideEffect:true,
       validateInput:appInput,
       execute:async({appId,recipientHint,exactText},context)=>{
@@ -57,6 +58,7 @@ export function createReviewedMessageTools(
     {
       id:"screen.send_message",
       description:"Send one exact reviewed draft in WhatsApp, IMO or BOTIM after its separate high-risk owner approval. Native code checks the same app, exact recipient, draft, unique Send button and one-shot receipt; delivery is never claimed.",
+      inputSchema:{type:"object",properties:{appId:{type:"string",enum:["whatsapp","imo","botim"]},recipientHint:{type:"string",minLength:2,maxLength:50},exactText:{type:"string",minLength:1,maxLength:500}},required:["appId","recipientHint","exactText"],additionalProperties:false},
       capabilities:["device.interact"],risk:"high",hasExternalSideEffect:true,
       validateInput:appInput,
       execute:async({appId,recipientHint,exactText},context)=>{
